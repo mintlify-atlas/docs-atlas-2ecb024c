@@ -1,0 +1,233 @@
+---
+title: "Platform-specific build instructions"
+description: "Build libunwind on HP-UX, PowerPC64, FreeBSD, and other platforms with the correct compiler flags and configure options for your architecture."
+---
+
+Most platforms follow the same autotools-based build process, but several require specific compiler flags or have known caveats. Review the tab for your platform below before configuring. If you are building for a non-native target, libunwind will automatically detect cross-compilation and restrict the build to remote unwinding only.
+
+## Build steps by platform
+
+<Tabs>
+  <Tab title="Linux (general)">
+    The standard build sequence works on most Linux targets. Run `autoreconf -i` first only when building from a git checkout — release tarballs include a pre-generated `configure` script.
+
+    <Steps>
+      <Step title="Generate the build system (git checkouts only)">
+        ```bash
+        autoreconf -i
+        ```
+        This step requires libtool. Skip it if you are building from a release tarball.
+      </Step>
+      <Step title="Configure">
+        ```bash
+        ./configure --prefix=/usr/local
+        ```
+        The default prefix is `/usr/local`, which installs `libunwind.a` to `/usr/local/lib` and `unwind.h` to `/usr/local/include`. Set `--prefix` to a different path if needed.
+      </Step>
+      <Step title="Build and install">
+        ```bash
+        make
+        make install
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+
+  <Tab title="HP-UX">
+    libunwind must be built with GCC on HP-UX. The system compiler is not supported.
+
+    <Steps>
+      <Step title="Configure with LP64 flags">
+        ```bash
+        ./configure CFLAGS="-g -O2 -mlp64" CXXFLAGS="-g -O2 -mlp64"
+        ```
+        The `-mlp64` flag selects the 64-bit LP64 ABI.
+      </Step>
+      <Step title="Build and install">
+        ```bash
+        make
+        make install
+        ```
+      </Step>
+    </Steps>
+
+    <Warning>
+      Unwinding of 32-bit (ILP32) binaries is not supported on HP-UX. Only 64-bit LP64 binaries can be unwound.
+    </Warning>
+  </Tab>
+
+  <Tab title="PowerPC64 / Linux">
+    Building for 64-bit PowerPC on Linux requires explicit 64-bit flags. Optionally enable AltiVec support if your processor provides vector registers.
+
+    <Steps>
+      <Step title="Check for AltiVec support (optional)">
+        ```bash
+        cat /proc/cpuinfo | grep altivec
+        ```
+        If the output contains a line like `cpu : PPC970, altivec supported`, your processor has AltiVec vector registers.
+      </Step>
+      <Step title="Configure">
+        Without AltiVec:
+        ```bash
+        ./configure CFLAGS="-g -O2 -m64" CXXFLAGS="-g -O2 -m64"
+        ```
+        With AltiVec:
+        ```bash
+        ./configure CFLAGS="-g -O2 -m64 -maltivec" CXXFLAGS="-g -O2 -m64 -maltivec"
+        ```
+      </Step>
+      <Step title="Build and install">
+        ```bash
+        make
+        make install
+        ```
+      </Step>
+    </Steps>
+
+    <Tip>
+      If backtracing fails at runtime, try rebuilding without optimizations by passing `CFLAGS="-g -O0 -m64"`. Certain GCC versions have code generation bugs at higher optimization levels on PowerPC64.
+    </Tip>
+  </Tab>
+
+  <Tab title="FreeBSD">
+    The general Linux build instructions apply to FreeBSD without modification.
+
+    <Steps>
+      <Step title="Configure">
+        ```bash
+        ./configure --prefix=/usr/local
+        ```
+      </Step>
+      <Step title="Build and install">
+        ```bash
+        make
+        make install
+        ```
+      </Step>
+    </Steps>
+
+    <Note>
+      Older FreeBSD documentation referred to a `libexecinfo` dependency available in ports as `devel/libexecinfo`. That port was removed in 2017 and is no longer needed.
+    </Note>
+  </Tab>
+
+  <Tab title="Intel compiler (icc)">
+    Starting with version 8, the Intel compiler for IA-64 uses the name `icc` (the same as on x86). Pass the assembler and linker settings explicitly, since `icc` does not handle all assembly directly.
+
+    <Steps>
+      <Step title="Configure with icc">
+        ```bash
+        ./configure CC=icc CFLAGS="-g -O3 -ip" CXX=icc CCAS=gcc CCASFLAGS=-g \
+            LDFLAGS="-L$PWD/src/.libs"
+        ```
+        `CCAS=gcc` delegates assembly compilation to GCC. `LDFLAGS` points to the in-tree `.libs` directory so the linker can find the freshly built shared objects.
+      </Step>
+      <Step title="Build and install">
+        ```bash
+        make
+        make install
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## Building with CMake
+
+libunwind includes a CMake build system primarily intended for cross-compilation targeting Windows via MSVC. It requires the `TARGET` environment variable to specify the target architecture before invoking CMake.
+
+Supported `TARGET` values: `x86_64-linux-gnu`, `aarch64-linux-gnu`, `arm-linux-gnueabihf`, `s390x-linux-gnu`, `loongarch64-linux-gnu`.
+
+```bash
+export TARGET=x86_64-linux-gnu
+cmake -G "Visual Studio 17 2022" -B build .
+cmake --build build
+```
+
+<Note>
+  The CMake build requires CMake 3.16.1 or later and compiles with the C11 standard. For native builds on Linux, FreeBSD, or other Unix-like systems, the autotools build is recommended.
+</Note>
+
+## Regression testing
+
+After building, run the regression test suite with:
+
+```bash
+make check
+```
+
+Not all tests pass on every platform. The sections below document the expected failures for each target.
+
+<AccordionGroup>
+  <Accordion title="x86 Linux">
+    The following test is expected to fail on `x86-linux-gnu`:
+
+    - `test-ptrace`
+
+    All other tests are expected to pass. On `x86_64-linux-gnu`, all tests pass without failures.
+  </Accordion>
+
+  <Accordion title="PA-RISC Linux">
+    The following tests are expected to fail on `hppa-linux-gnu`:
+
+    - `Gtest-bt` — backtrace truncated at `kill()` due to missing unwind-info in the C library
+    - `Ltest-bt` — same reason as above
+    - `Gtest-resume-sig` — `Gresume.c:my_rt_sigreturn()` is incorrect
+    - `Ltest-resume-sig` — same reason as above
+    - `Gtest-init` — same reason as above
+    - `Ltest-init` — same reason as above
+    - `Gtest-dyn1` — dynamic unwind info not yet supported
+    - `Ltest-dyn1` — dynamic unwind info not yet supported
+    - `test-setjmp` — `longjmp()` not yet implemented
+    - `run-check-namespace` — toolchain does not support the `HIDDEN` directive
+  </Accordion>
+
+  <Accordion title="HP-UX">
+    `make check` is not supported on HP-UX. Running it will cause most tests to fail, and some may hang. The following test programs are known to work:
+
+    - `tests/bt`
+    - `tests/Gperf-simple`
+    - `tests/test-proc-info`
+    - `tests/test-static-link`
+    - `tests/Gtest-init`
+    - `tests/Ltest-init`
+    - `tests/Gtest-resume-sig`
+    - `tests/Ltest-resume-sig`
+
+    Run these individually rather than using `make check`.
+  </Accordion>
+
+  <Accordion title="PowerPC64 Linux">
+    The following tests are expected to fail on `ppc64-linux-gnu`:
+
+    - `Gtest-concurrent`
+    - `Ltest-concurrent`
+    - `Ltest-init-local-signal`
+    - `Gtest-exc`
+    - `Ltest-exc`
+    - `Gtest-resume-sig`
+    - `Ltest-resume-sig`
+    - `Gtest-resume-sig-rt`
+    - `Ltest-resume-sig-rt`
+  </Accordion>
+
+  <Accordion title="Solaris x86-64">
+    `make check` passes 27 out of 33 tests on Solaris x86-64. The following six tests consistently fail:
+
+    - `Gtest-concurrent`
+    - `Ltest-concurrent`
+    - `Ltest-init-local-signal`
+    - `Lrs-race`
+    - `test-setjmp`
+    - `x64-unwind-badjmp-signal-frame`
+  </Accordion>
+</AccordionGroup>
+
+## Performance testing
+
+The distribution includes a set of performance benchmarks that measure the cost of core libunwind operations. After building, run them with:
+
+```bash
+cd tests
+make perf
+```

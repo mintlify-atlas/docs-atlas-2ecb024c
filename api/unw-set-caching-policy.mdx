@@ -1,0 +1,122 @@
+---
+title: "unw_set_caching_policy — configure unwind info caching"
+description: "Set the caching policy for a libunwind address space to NONE, GLOBAL, or PER_THREAD to control performance vs. freshness tradeoffs."
+---
+
+libunwind can cache unwind tables to avoid repeatedly parsing them from the target address space on every step. `unw_set_caching_policy` selects the caching strategy for a given address space, and `unw_set_cache_size` controls how many entries the cache can hold. Choosing the right policy is a trade-off: more aggressive caching reduces overhead but requires the application to call `unw_flush_cache` whenever the target's code layout changes.
+
+## Signatures
+
+```c
+#include <libunwind.h>
+
+int unw_set_caching_policy(unw_addr_space_t as, unw_caching_policy_t policy);
+int unw_set_cache_size(unw_addr_space_t as, size_t size, int flag);
+```
+
+## Parameters — `unw_set_caching_policy`
+
+<ParamField path="as" type="unw_addr_space_t" required>
+  The address space for which the caching policy is to be changed.
+</ParamField>
+
+<ParamField path="policy" type="unw_caching_policy_t" required>
+  One of the three caching policies described below.
+</ParamField>
+
+## Parameters — `unw_set_cache_size`
+
+<ParamField path="as" type="unw_addr_space_t" required>
+  The address space whose cache size is to be set.
+</ParamField>
+
+<ParamField path="size" type="size_t" required>
+  Minimum number of cache entries to allocate. The implementation may allocate more. The current cache is flushed when this function is called.
+</ParamField>
+
+<ParamField path="flag" type="int" required>
+  Reserved for future use. Must be `0`.
+</ParamField>
+
+## Caching policies
+
+<AccordionGroup>
+  <Accordion title="UNW_CACHE_NONE — no caching">
+    Caching is disabled entirely. Every unwind step reads unwind tables directly from the target. This policy also implicitly flushes any existing cache contents, as if `unw_flush_cache` had been called with `lo = 0` and `hi = 0`.
+
+    Use `UNW_CACHE_NONE` when correctness is paramount and the target's code layout changes frequently — for example, in a debugger that attaches to and detaches from arbitrary processes. Performance will be lower than with the other policies.
+  </Accordion>
+
+  <Accordion title="UNW_CACHE_GLOBAL — shared global cache">
+    A single cache is shared across all threads. If a global cache is not available or not supported by the platform, libunwind may fall back to `UNW_CACHE_PER_THREAD` behaviour.
+
+    This is the default for address spaces created with `unw_create_addr_space`.
+
+    <Note>
+      Because multiple threads share the cache, applications using `UNW_CACHE_GLOBAL` must take care to call `unw_flush_cache` before any thread performs an unwind operation after the target's code layout has changed.
+    </Note>
+  </Accordion>
+
+  <Accordion title="UNW_CACHE_PER_THREAD — per-thread cache">
+    Each thread maintains its own private cache. This eliminates cache-line contention between threads and delivers the highest throughput in multithreaded unwinding workloads, at the cost of additional memory proportional to the number of threads.
+
+    If per-thread caching is unavailable or unsupported, libunwind may fall back to `UNW_CACHE_GLOBAL` behaviour.
+
+    This is the default for `unw_local_addr_space`.
+  </Accordion>
+</AccordionGroup>
+
+## Return values
+
+Both functions return `0` on success. On failure they return the negated value of a `unw_error_t` error code.
+
+| Error | Meaning |
+|---|---|
+| `-UNW_ENOMEM` | Insufficient memory to establish the requested policy or cache size. |
+
+## Default policies
+
+According to the libunwind documentation, caching defaults differ between the pre-built local address space and address spaces you create yourself:
+
+| Address space | Default policy |
+|---|---|
+| `unw_local_addr_space` | Caching enabled (exact policy is platform-dependent) |
+| Address spaces from `unw_create_addr_space` | `UNW_CACHE_NONE` (caching off by default) |
+
+<Note>
+  For address spaces created with `unw_create_addr_space`, caching is turned **off** by default. Call `unw_set_caching_policy` explicitly if you want to enable caching for remote-unwinding address spaces.
+</Note>
+
+## Thread and signal safety
+
+Both routines are thread-safe but must not be called from a signal handler.
+
+## Example
+
+```c
+#include <libunwind.h>
+#include <stdio.h>
+
+int main(void) {
+    unw_accessors_t acc = { /* ... */ };
+    unw_addr_space_t as = unw_create_addr_space(&acc, 0);
+    if (!as)
+        return 1;
+
+    /* Enable per-thread caching with 128 entries. */
+    if (unw_set_caching_policy(as, UNW_CACHE_PER_THREAD) < 0) {
+        fprintf(stderr, "Failed to set caching policy\n");
+        unw_destroy_addr_space(as);
+        return 1;
+    }
+    unw_set_cache_size(as, 128, 0);
+
+    /* ... unwind operations ... */
+
+    /* After unmapping a shared library, flush just that range. */
+    unw_flush_cache(as, lib_base, lib_base + lib_size);
+
+    unw_destroy_addr_space(as);
+    return 0;
+}
+```

@@ -1,97 +1,68 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "libunwind: portable C library for call stack unwinding"
+description: "libunwind is a portable C library for unwinding call stacks in ELF programs, supporting local, remote, ptrace, and coredump unwinding across many architectures."
 ---
 
-## Setting up
+libunwind is a portable and efficient C API for determining the call chain of running programs and resuming execution at any point in that chain. It supports both **local** (same-process) and **remote** (cross-process, coredump, ptrace) unwinding across a wide range of architectures including x86-64, ARM, AArch64, RISC-V, MIPS, PowerPC, and more.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Build and install libunwind from source on Linux, FreeBSD, Solaris, and more
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Write your first stack backtrace in minutes with a working C example
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Complete reference for all libunwind functions, types, and error codes
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Guides" icon="book" href="/guides/local-unwinding">
+    In-depth guides for local, remote, ptrace, coredump, and JIT unwinding
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What libunwind does
 
-Everything you need to create world-class documentation.
+libunwind gives programs the ability to inspect and traverse their own call stack at runtime. This is useful for:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+- **Crash reporting** — generate stack traces when errors occur
+- **Debuggers** — unwind a remote process's stack via ptrace
+- **Performance profiling** — sample call stacks for analysis
+- **Exception handling** — implement Itanium C++ ABI exception handling
+- **JIT compilers** — register dynamic unwind info for generated code
+- **Post-mortem analysis** — unwind threads from coredump files
 
-## Need inspiration?
+<Steps>
+  <Step title="Install libunwind">
+    Build from source with autotools or CMake and install to your system prefix.
+    ```bash
+    autoreconf -i
+    ./configure --prefix=/usr/local
+    make && make install
+    ```
+  </Step>
+  <Step title="Include the header">
+    For native (same-architecture) unwinding, include `<libunwind.h>` and link with `-lunwind`.
+    ```c
+    #define UNW_LOCAL_ONLY
+    #include <libunwind.h>
+    ```
+  </Step>
+  <Step title="Capture and walk the stack">
+    Use `unw_getcontext`, `unw_init_local`, and `unw_step` to walk up the call chain.
+    ```c
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+    while (unw_step(&cursor) > 0) {
+        unw_word_t ip;
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        printf("ip = %lx\n", (long)ip);
+    }
+    ```
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Supported platforms
+
+libunwind supports a broad range of architectures across Linux, FreeBSD, QNX, and Solaris — including x86-64, x86, ARM, AArch64, MIPS, RISC-V, PowerPC, IA-64, and LoongArch. See the [platform support overview](/platforms/overview) for the full compatibility matrix.

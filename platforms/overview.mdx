@@ -1,0 +1,76 @@
+---
+title: "Supported platforms and architectures"
+description: "libunwind supports Linux, FreeBSD, QNX, Solaris, and HP-UX across x86-64, ARM, AArch64, MIPS, RISC-V, PowerPC, IA-64, and more architectures."
+---
+
+libunwind runs on a wide range of operating systems and processor architectures. Linux has the broadest coverage, with support for x86-64, x86, ARM, AArch64, PPC32, PPC64, SuperH, IA-64, PA-RISC, MIPS, RISC-V, and LoongArch. FreeBSD supports x86-64, x86, AArch64, PPC32, PPC64, and RISC-V. QNX supports AArch64 and x86-64. Solaris supports x86-64. HP-UX supports IA-64, with known limitations.
+
+## Compatibility matrix
+
+The following table lists every supported system and architecture combination, along with the current status of each target.
+
+| System  | Architecture | Status                                                       |
+| :------ | :----------- | :----------------------------------------------------------- |
+| Linux   | x86-64       | Supported                                                    |
+| Linux   | x86          | Supported                                                    |
+| Linux   | ARM          | Supported                                                    |
+| Linux   | AArch64      | Supported                                                    |
+| Linux   | PPC32        | Supported                                                    |
+| Linux   | PPC64        | Supported                                                    |
+| Linux   | SuperH       | Supported                                                    |
+| Linux   | IA-64        | Supported                                                    |
+| Linux   | PA-RISC      | Works well, but C library missing unwind-info                |
+| Linux   | MIPS         | Supported                                                    |
+| Linux   | RISC-V       | 64-bit only                                                  |
+| Linux   | LoongArch    | 64-bit only                                                  |
+| HP-UX   | IA-64        | Mostly works, but known to have serious limitations          |
+| FreeBSD | x86-64       | Supported                                                    |
+| FreeBSD | x86          | Supported                                                    |
+| FreeBSD | AArch64      | Supported                                                    |
+| FreeBSD | PPC32        | Supported                                                    |
+| FreeBSD | PPC64        | Supported                                                    |
+| FreeBSD | RISC-V       | 64-bit only                                                  |
+| QNX     | AArch64      | Supported                                                    |
+| QNX     | x86-64       | Supported                                                    |
+| Solaris | x86-64       | Supported                                                    |
+
+## Libc requirements
+
+libunwind depends on `getcontext()` and `setcontext()` from the C library for several architectures. These functions are considered obsolescent by POSIX and are absent from some libc implementations such as musl-libc.
+
+The table below shows per-architecture dependencies. **r** means the architecture requires the function from the host libc. **p** means libunwind provides its own implementation and does not depend on the host libc. An empty cell means the architecture has no requirement for that function.
+
+| Architecture | getcontext | setcontext |
+| :----------- | :--------- | :--------- |
+| aarch64      | p          |            |
+| arm          | p          |            |
+| hppa         | p          | p          |
+| ia64         | p          | r          |
+| loongarch    | p          |            |
+| mips         | p          |            |
+| ppc32        | r          |            |
+| ppc64        | r          | r          |
+| riscv        | p          | p          |
+| s390x        | p          | p          |
+| sh           | r          |            |
+| x86          | p          | r          |
+| x86\_64      | p          | p          |
+
+<Note>
+  musl-libc does not provide `getcontext()` or `setcontext()`. Architectures marked **r** in the table above will not build correctly against musl-libc without an alternative source for these functions.
+</Note>
+
+## Local vs. remote unwinding
+
+libunwind supports two modes of operation: **local** unwinding within the same process and **remote** unwinding of a separate process (for example, via `ptrace`). Most architectures support both modes when building natively. When cross-compiling — where the target architecture differs from the host — libunwind is automatically restricted to remote-only mode (`UNW_REMOTE_ONLY`), since local unwinding requires architecture-specific runtime support.
+
+The following features are enabled per architecture when building natively:
+
+- **Local and remote unwinding**: aarch64, arm, hppa, ia64, mips, ppc32, ppc64, riscv, s390x, sh, x86, x86\_64, loongarch64
+- **Remote unwinding only** (cross-compile targets): any architecture when `target_arch != host_arch`
+
+DWARF-based unwinding is used on all architectures except IA-64, which uses its own native unwind tables. The `.debug_frame` section is loaded by default on ARM and AArch64 targets.
+
+<Info>
+  For platform-specific compiler flags and configure options, see the [platform-specific build instructions](/platforms/building).
+</Info>

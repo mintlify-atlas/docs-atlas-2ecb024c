@@ -1,0 +1,64 @@
+---
+title: "libunwind: call stack unwinding for C programs"
+description: "libunwind provides a portable C API for unwinding call stacks in ELF programs, with support for local, remote, ptrace, and coredump-based unwinding."
+---
+
+libunwind is a portable and efficient C library for determining the current call chain of ELF program threads and for resuming execution at any point in that chain. It provides a uniform API that works across many architectures and operating systems, supporting both **local** unwinding (within the same process) and **remote** unwinding (in another process, through ptrace, or from a coredump file).
+
+## Use cases
+
+libunwind is designed for programs that need to inspect or traverse a call stack at runtime. The four primary use cases are:
+
+- **Program introspection and backtraces** — generate human-readable stack traces for error messages, crash reports, and performance profiling tools.
+- **Debugging** — unwind the call chain of a remote process (e.g., via ptrace) or perform post-mortem analysis of a coredump.
+- **Language runtime exception handling** — libunwind optionally provides an alternative implementation of the Itanium exception handling ABI used by many C++ toolchains.
+- **Alternative `setjmp()`/`longjmp()`** — libunwind optionally provides a replacement for the C standard library's non-local jump functionality.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Local and remote unwinding" icon="arrows-left-right">
+    Unwind the current process stack with minimal overhead, or attach to a remote process via ptrace, a coredump, or custom memory accessors.
+  </Card>
+  <Card title="Cross-platform support" icon="layer-group">
+    Supports x86-64, x86, ARM, AArch64, MIPS, RISC-V, PowerPC, IA-64, LoongArch, and more on Linux, FreeBSD, QNX, Solaris, and HP-UX.
+  </Card>
+  <Card title="Dynamic unwind info" icon="bolt">
+    Register and cancel unwind information for JIT-compiled code at runtime using `_U_dyn_register()` and `_U_dyn_cancel()` in O(1) time.
+  </Card>
+  <Card title="Configurable caching" icon="database">
+    Aggressively caches unwind data for speed, with fine-grained control over caching policy per address space via `unw_set_caching_policy()`.
+  </Card>
+</CardGroup>
+
+## Architecture overview
+
+libunwind exposes three core concepts that appear throughout its API:
+
+**`unw_context_t` — machine state snapshot**
+A `unw_context_t` holds a complete snapshot of the preserved CPU register state at a given point in time. You obtain one by calling `unw_getcontext()`, which behaves like POSIX `getcontext()`. This is your starting point for any unwinding operation.
+
+**`unw_cursor_t` — unwind cursor**
+An `unw_cursor_t` tracks the current position in the call chain. It starts at the innermost (youngest) frame and moves upward toward the outermost (oldest) frame with each call to `unw_step()`. You can read and write preserved registers at any cursor position using `unw_get_reg()` and `unw_set_reg()`, or resume execution at a frame with `unw_resume()`.
+
+**`unw_addr_space_t` — address space**
+For remote unwinding, libunwind uses an address space object to abstract access to a target process's memory and registers. The built-in `unw_local_addr_space` is used automatically for local unwinding. For remote targets, you create one with `unw_create_addr_space()` and supply accessor callbacks.
+
+<Note>
+  When only local unwinding is needed, define `UNW_LOCAL_ONLY` before including `<libunwind.h>`. This selects an optimized implementation that may run significantly faster than the generic version.
+</Note>
+
+## Thread and signal safety
+
+All libunwind routines are thread-safe: multiple threads may call libunwind simultaneously, though a single cursor must not be shared across threads concurrently. Routines needed for **local** unwinding are also signal-safe, making them suitable for use in signal handlers. Remote unwinding routines provide no signal-safety guarantees.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Install libunwind" icon="download" href="/installation">
+    Build and install libunwind from source using autotools or CMake.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Write your first stack backtrace in C in a few minutes.
+  </Card>
+</CardGroup>

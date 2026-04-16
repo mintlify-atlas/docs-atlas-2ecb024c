@@ -1,0 +1,74 @@
+---
+title: "unw_flush_cache — invalidate cached unwind info"
+description: "Invalidate libunwind's cached unwind information for an address range in a target process, preventing use of stale data after memory changes."
+---
+
+`unw_flush_cache` discards any unwind information that libunwind has cached for a given range of addresses in an address space. When shared libraries are loaded or unloaded, or when JIT-compiled code is replaced in memory, previously cached unwind tables no longer correspond to the code at those addresses. Failing to flush the cache in these situations will cause libunwind to return incorrect or garbage results.
+
+## Signature
+
+```c
+#include <libunwind.h>
+
+void unw_flush_cache(unw_addr_space_t as, unw_word_t lo, unw_word_t hi);
+```
+
+## Parameters
+
+<ParamField path="as" type="unw_addr_space_t" required>
+  The address space whose cache entries are to be invalidated.
+</ParamField>
+
+<ParamField path="lo" type="unw_word_t" required>
+  Start address (inclusive) of the range to flush. Pass `0` together with `hi = 0` to flush the entire cache for `as`.
+</ParamField>
+
+<ParamField path="hi" type="unw_word_t" required>
+  End address (non-inclusive) of the range to flush. Pass `0` together with `lo = 0` to flush the entire cache for `as`.
+</ParamField>
+
+## Flush semantics
+
+The address range `[lo, hi)` is treated as a hint: `unw_flush_cache` may invalidate more entries than requested but will never invalidate fewer. In addition to range-specific entries, all global metadata cached for `as` that is not tied to a specific code range — such as the address of the dynamic unwind info registration list — is always flushed.
+
+<Tip>
+  To flush a single shared library's address range, pass the library's base address as `lo` and its end address as `hi`. This is substantially cheaper than flushing the entire address space.
+</Tip>
+
+<Warning>
+  Flushing the entire cache (both arguments `0`) invalidates all cached data for the address space and forces libunwind to re-read unwind tables from the target on the next unwind operation. On address spaces with many loaded modules this can be noticeably slow. Prefer narrow range flushes where possible.
+</Warning>
+
+## When to call
+
+Call `unw_flush_cache` whenever the target's code layout changes in a way that could invalidate cached unwind data:
+
+- After `dlclose()` or any equivalent that unmaps a shared library.
+- After `dlopen()` if the library was loaded at an address that overlaps a previously cached region.
+- After a JIT engine frees or overwrites a code buffer (see also `_U_dyn_cancel`).
+- After modifying executable memory in the target process via `ptrace` or similar mechanisms.
+
+## Thread and signal safety
+
+`unw_flush_cache` is thread-safe and safe to call from a signal handler.
+
+## Example
+
+```c
+#include <libunwind.h>
+#include <dlfcn.h>
+
+void unload_library(unw_addr_space_t as, void *handle,
+                    uintptr_t lib_base, size_t lib_size) {
+    dlclose(handle);
+
+    /* Invalidate only the address range that was covered by the library. */
+    unw_flush_cache(as, (unw_word_t)lib_base,
+                        (unw_word_t)(lib_base + lib_size));
+}
+
+/* Flush everything — use sparingly. */
+void flush_all(unw_addr_space_t as) {
+    unw_flush_cache(as, 0, 0);
+}
+```

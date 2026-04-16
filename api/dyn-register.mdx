@@ -1,0 +1,138 @@
+---
+title: "_U_dyn_register — register JIT unwind info"
+description: "Register dynamic unwind information for a runtime-generated (JIT-compiled) procedure so libunwind can correctly unwind through it."
+---
+
+Statically compiled code carries its unwind tables in `.eh_frame` or similar sections that libunwind reads automatically. JIT-compiled and other runtime-generated code has no such sections. `_U_dyn_register` fills this gap: it adds an `unw_dyn_info_t` descriptor to libunwind's global dynamic unwind list, allowing libunwind to reconstruct the frame state when the instruction pointer falls within the registered procedure. Every `_U_dyn_register` call must eventually be matched by a `_U_dyn_cancel` call before the code buffer is freed or overwritten.
+
+## Signature
+
+```c
+#include <libunwind.h>
+
+void _U_dyn_register(unw_dyn_info_t *di);
+```
+
+## Parameters
+
+<ParamField path="di" type="unw_dyn_info_t *" required>
+  Pointer to a fully initialised `unw_dyn_info_t` structure describing the dynamically generated procedure. The structure must remain valid and unmodified until `_U_dyn_cancel(di)` is called.
+</ParamField>
+
+## The `unw_dyn_info_t` structure
+
+The caller is responsible for allocating and initialising `unw_dyn_info_t`. The `next` and `prev` pointer fields are private to libunwind and must not be touched by application code. All other fields must be set before calling `_U_dyn_register`.
+
+<AccordionGroup>
+  <Accordion title="start_ip — procedure start address">
+    ```c
+    unw_word_t start_ip;
+    ```
+    The address of the first instruction of the procedure. Together with `end_ip`, this defines the contiguous code range that the descriptor covers.
+  </Accordion>
+
+  <Accordion title="end_ip — procedure end address (exclusive)">
+    ```c
+    unw_word_t end_ip;
+    ```
+    The first address beyond the last instruction of the procedure (`end_ip - start_ip` equals the size of the procedure in bytes).
+  </Accordion>
+
+  <Accordion title="gp — global pointer">
+    ```c
+    unw_word_t gp;
+    ```
+    The global-pointer value in effect for this procedure. The meaning is architecture-specific; on architectures that do not use a global pointer (e.g., x86-64) this field is ignored and should be set to `0`.
+  </Accordion>
+
+  <Accordion title="format — unwind info format">
+    ```c
+    int32_t format; /* type: unw_dyn_info_format_t */
+    ```
+    Selects which member of the `u` union carries the format-specific data:
+
+    | Value | Union member | Use case |
+    |---|---|---|
+    | `UNW_INFO_FORMAT_DYNAMIC` | `u.pi` (`unw_dyn_proc_info_t`) | Full dynamic unwind ops; preferred for JIT code |
+    | `UNW_INFO_FORMAT_TABLE` | `u.ti` (`unw_dyn_table_info_t`) | Pre-existing unwind table in local memory |
+    | `UNW_INFO_FORMAT_REMOTE_TABLE` | `u.rti` (`unw_dyn_remote_table_info_t`) | Pre-existing unwind table in remote memory |
+  </Accordion>
+
+  <Accordion title="union u — format-specific unwind data">
+    ```c
+    union {
+        unw_dyn_proc_info_t        pi;  /* UNW_INFO_FORMAT_DYNAMIC */
+        unw_dyn_table_info_t       ti;  /* UNW_INFO_FORMAT_TABLE */
+        unw_dyn_remote_table_info_t rti; /* UNW_INFO_FORMAT_REMOTE_TABLE */
+    } u;
+    ```
+
+    **`u.pi` (`unw_dyn_proc_info_t`)** — used with `UNW_INFO_FORMAT_DYNAMIC`:
+    - `name_ptr`: address of a NUL-terminated, human-readable procedure name, or `0`.
+    - `handler`: address of the C++ personality routine, or `0` if none.
+    - `flags`: reserved bitmask; set to `0`.
+    - `regions`: linked list of `unw_dyn_region_info_t` descriptors that map each instruction to its effect on the frame state.
+
+    **`u.ti` (`unw_dyn_table_info_t`)** — used with `UNW_INFO_FORMAT_TABLE`:
+    - `name_ptr`: address of a NUL-terminated name, or `0`.
+    - `segbase`: segment base added to segment-relative values in the table.
+    - `table_len`: length of the unwind table in `unw_word_t` units.
+    - `table_data`: pointer to the architecture-specific unwind table in local memory.
+
+    **`u.rti` (`unw_dyn_remote_table_info_t`)** — used with `UNW_INFO_FORMAT_REMOTE_TABLE`:
+    Same as `u.ti`, except `table_data` is a `unw_word_t` address (not a pointer); libunwind reads the table via the `access_mem` callback, keeping the data in the target address space.
+  </Accordion>
+</AccordionGroup>
+
+## Performance guarantee
+
+`_U_dyn_register` executes in O(1) time, provided there is no contention from concurrent calls to `_U_dyn_register` or `_U_dyn_cancel`.
+
+<Note>
+  `_U_dyn_register` is thread-safe but must not be called from a signal handler.
+</Note>
+
+## Example — registering a minimal JIT procedure
+
+```c
+#include <libunwind.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Emit a trivial leaf function into an executable buffer. */
+static uint8_t *emit_jit_code(size_t *out_size);
+
+int register_jit_procedure(void) {
+    size_t code_size;
+    uint8_t *code = emit_jit_code(&code_size);
+    if (!code)
+        return -1;
+
+    /* Allocate and zero the region descriptor for one op (UNW_DYN_STOP). */
+    size_t region_sz = _U_dyn_region_info_size(1);
+    unw_dyn_region_info_t *region = calloc(1, region_sz);
+    if (!region) { free(code); return -1; }
+
+    region->insn_count = -1;   /* covers the whole procedure */
+    region->op_count   = 1;
+    _U_dyn_op_stop(&region->op[0]);
+
+    /* Fill in the dyn_info descriptor. */
+    unw_dyn_info_t *di = calloc(1, sizeof(*di));
+    if (!di) { free(region); free(code); return -1; }
+
+    di->start_ip = (unw_word_t)code;
+    di->end_ip   = (unw_word_t)(code + code_size);
+    di->gp       = 0;
+    di->format   = UNW_INFO_FORMAT_DYNAMIC;
+    di->u.pi.name_ptr = (unw_word_t)"jit_procedure";
+    di->u.pi.handler  = 0;
+    di->u.pi.flags    = 0;
+    di->u.pi.regions  = region;
+
+    _U_dyn_register(di);
+
+    /* Store di and region for later cancellation ... */
+    return 0;
+}
+```

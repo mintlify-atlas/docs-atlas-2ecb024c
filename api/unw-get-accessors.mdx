@@ -1,0 +1,55 @@
+---
+title: "unw_get_accessors — retrieve accessor callbacks"
+description: "Return a pointer to the unw_accessors_t callback struct registered with a libunwind address space, for inspection or selective override."
+---
+
+`unw_get_accessors` returns a pointer to the `unw_accessors_t` structure that was registered with an address space when it was created. The returned pointer gives direct read access to the live callback table inside the address space object, making it useful for inspecting which callbacks are in use or for verifying that a custom accessor has been wired up correctly.
+
+## Signatures
+
+```c
+#include <libunwind.h>
+
+unw_accessors_t *unw_get_accessors(unw_addr_space_t as);
+unw_accessors_t *unw_get_accessors_int(unw_addr_space_t as);
+```
+
+## Parameters
+
+<ParamField path="as" type="unw_addr_space_t" required>
+  Handle to the address space whose accessor callbacks are to be retrieved. May be `unw_local_addr_space` to inspect the callbacks registered for local unwinding.
+</ParamField>
+
+## Return value
+
+A non-`NULL` pointer to the `unw_accessors_t` structure stored inside `as`. The pointer remains valid until `as` is destroyed by `unw_destroy_addr_space`. The returned pointer must not be freed by the caller.
+
+<Note>
+  `unw_get_accessors` cannot fail. It always returns a valid, non-`NULL` pointer.
+</Note>
+
+## `unw_get_accessors` vs `unw_get_accessors_int`
+
+Both functions return a pointer to the same internal accessor table. `unw_get_accessors_int` is the internal variant used within the libunwind implementation itself; prefer `unw_get_accessors` in application code.
+
+## Thread and signal safety
+
+Both routines are thread-safe and safe to call from a signal handler.
+
+## Example
+
+```c
+#include <libunwind.h>
+#include <stdio.h>
+
+void inspect_accessors(unw_addr_space_t as) {
+    unw_accessors_t *acc = unw_get_accessors(as);
+
+    /* Check that optional callbacks were provided. */
+    if (acc->get_proc_name == NULL)
+        printf("Warning: get_proc_name not set — symbol names unavailable\n");
+
+    if (acc->ptrauth_insn_mask == NULL)
+        printf("Note: ptrauth_insn_mask not set (non-ARM64 or PAC unused)\n");
+}
+```

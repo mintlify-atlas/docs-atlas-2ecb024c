@@ -1,0 +1,93 @@
+---
+title: "unw_init_remote — initialize remote unwind cursor"
+description: "Initialize an unwind cursor to unwind a remote process or cross-platform target using a libunwind address space object and accessor callbacks."
+---
+
+`unw_init_remote()` initializes an unwind cursor for unwinding in an address space other than — or in addition to — the calling process. "Remote" covers any target reachable through the accessor callback interface: another thread, another process (accessed via `ptrace`), a core dump, or a completely different machine architecture. libunwind never interprets the `arg` pointer itself; it passes it opaquely to every accessor callback, which uses it to identify the specific thread or process to unwind.
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_init_remote(unw_cursor_t *c, unw_addr_space_t as, void *arg);
+```
+
+## Parameters
+
+<ParamField path="c" type="unw_cursor_t *" required>
+  Output. Pointer to the cursor to initialize. On success, the cursor is ready for use with `unw_step()`, `unw_get_reg()`, and other cursor operations.
+</ParamField>
+
+<ParamField path="as" type="unw_addr_space_t" required>
+  The address space object representing the target. Pass `unw_local_addr_space` to target the current process (equivalent to `unw_init_local()`, but slower). Pass an address space created with `unw_create_addr_space()` to target a different process or architecture.
+</ParamField>
+
+<ParamField path="arg" type="void *" required>
+  An opaque pointer forwarded unchanged to every accessor callback. Its meaning depends entirely on the address space implementation. For `unw_local_addr_space`, pass a pointer to the `unw_context_t` containing the initial machine state. For ptrace-based address spaces, this is typically a thread or process identifier.
+</ParamField>
+
+## Return value
+
+Returns `0` on success, or the negative value of one of the error codes below on failure.
+
+## Errors
+
+| Code | Description |
+|---|---|
+| `UNW_EINVAL` | Called in a build compiled with `UNW_LOCAL_ONLY` defined, which disables remote unwinding support. |
+| `UNW_EUNSPEC` | An unspecified error occurred. |
+| `UNW_EBADREG` | A register needed during initialization was not accessible. |
+
+## Differences from `unw_init_local`
+
+| | `unw_init_local` | `unw_init_remote` |
+|---|---|---|
+| Target | Current process only | Any address space |
+| Requires `UNW_LOCAL_ONLY` | Available | Unavailable |
+| `arg` parameter | Not applicable | Forwarded to accessor callbacks |
+| Typical performance | Faster | Slower (accessor callbacks) |
+
+## Thread and signal safety
+
+`unw_init_remote()` is thread-safe. If `unw_local_addr_space` is passed as `as`, it is also safe to call from a signal handler. For other address spaces, signal safety depends on the accessor callbacks.
+
+<Warning>
+  `unw_init_remote()` is not available when `UNW_LOCAL_ONLY` is defined before including `<libunwind.h>`. Calling it in that configuration results in a link-time error.
+</Warning>
+
+## Example
+
+```c
+#include <libunwind.h>
+#include <libunwind-ptrace.h>
+#include <sys/ptrace.h>
+#include <stdio.h>
+
+void unwind_remote(pid_t pid) {
+    unw_addr_space_t as;
+    unw_cursor_t cursor;
+    void *ui;
+    unw_word_t ip;
+
+    /* Create an address space for the target architecture */
+    as = unw_create_addr_space(&_UPT_accessors, 0);
+
+    /* Create a ptrace-based accessor context for the target pid */
+    ui = _UPT_create(pid);
+
+    if (unw_init_remote(&cursor, as, ui) < 0) {
+        fprintf(stderr, "unw_init_remote failed\n");
+        goto cleanup;
+    }
+
+    do {
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        printf("ip = %lx\n", (long)ip);
+    } while (unw_step(&cursor) > 0);
+
+cleanup:
+    _UPT_destroy(ui);
+    unw_destroy_addr_space(as);
+}
+```

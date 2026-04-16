@@ -1,0 +1,197 @@
+---
+title: "Remote and cross-platform unwinding"
+description: "Unwind call stacks in other processes or on different CPU architectures using libunwind address space objects and custom accessor callbacks."
+---
+
+Remote unwinding lets you inspect the call stack of a process other than the one running libunwind. The "remote" target can be another process on the same machine (reached via `ptrace(2)` or shared memory), a coredump file, or even a process running on a completely different architecture — in which case it is called *cross-platform* unwinding. Debuggers and simulators are the primary consumers of this capability.
+
+## Core concepts
+
+### Address spaces
+
+A `unw_addr_space_t` represents the virtual address space of a target process. You create one with `unw_create_addr_space()` and destroy it with `unw_destroy_addr_space()`. For local unwinding, the pre-created `unw_local_addr_space` object is used implicitly; for remote unwinding, you always create your own.
+
+```c
+unw_addr_space_t as = unw_create_addr_space(&my_accessors, 0);
+/* second argument is the byte order; 0 means native byte order */
+```
+
+### Accessor callbacks (unw_accessors_t)
+
+The `unw_accessors_t` structure is the bridge between libunwind and the target process. You populate it with function pointers, and libunwind calls those functions whenever it needs to read memory, registers, or unwind metadata from the target.
+
+| Callback | Required | Description |
+|---|---|---|
+| `find_proc_info` | Yes | Look up unwind info for a given instruction pointer |
+| `put_unwind_info` | Yes | Release resources allocated by `find_proc_info` |
+| `get_dyn_info_list_addr` | Yes | Return address of the dynamic unwind info list |
+| `access_mem` | Yes | Read or write a word of target memory |
+| `access_reg` | Yes | Read or write an integer register |
+| `access_fpreg` | Yes | Read or write a floating-point register |
+| `resume` | Yes | Resume execution in the target |
+| `get_proc_name` | Optional | Return the name of the procedure at an address |
+| `get_elf_filename` | Optional | Return the ELF filename containing an address |
+| `ptrauth_insn_mask` | Optional | Return pointer-authentication mask (AArch64) |
+
+Set optional callbacks to `NULL` if you do not need them.
+
+## Remote unwinding workflow
+
+<Steps>
+  <Step title="Create an address space">
+    Create an address space object that represents the target process, passing your accessor struct and the target byte order.
+
+    ```c
+    unw_addr_space_t as = unw_create_addr_space(&my_accessors, 0);
+    if (!as) {
+        fprintf(stderr, "unw_create_addr_space() failed\n");
+        exit(1);
+    }
+    ```
+  </Step>
+  <Step title="Prepare the opaque argument">
+    Allocate any state your accessor callbacks will need (e.g., a pid, a file descriptor, a pointer to loaded memory). This value is passed through to every callback as the final `void *` argument.
+
+    ```c
+    my_target_t *target = my_target_open(pid);
+    ```
+  </Step>
+  <Step title="Initialize the cursor">
+    Call `unw_init_remote()` with the address space and your opaque pointer. The routine uses the accessor callbacks to fetch the initial register state.
+
+    ```c
+    unw_cursor_t cursor;
+    int ret = unw_init_remote(&cursor, as, target);
+    if (ret < 0) {
+        fprintf(stderr, "unw_init_remote() failed: %d\n", ret);
+        exit(1);
+    }
+    ```
+  </Step>
+  <Step title="Walk the call chain">
+    Use `unw_step()`, `unw_get_reg()`, and `unw_get_proc_name()` exactly as in the local case.
+
+    ```c
+    do {
+        unw_word_t ip;
+        char name[256];
+        unw_word_t offset;
+
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        if (unw_get_proc_name(&cursor, name, sizeof(name), &offset) == 0)
+            printf("  %s+0x%lx  ip=%lx\n", name, (long)offset, (long)ip);
+        else
+            printf("  <unknown>  ip=%lx\n", (long)ip);
+    } while (unw_step(&cursor) > 0);
+    ```
+  </Step>
+  <Step title="Clean up">
+    Destroy the address space when you are finished.
+
+    ```c
+    unw_destroy_addr_space(as);
+    my_target_close(target);
+    ```
+  </Step>
+</Steps>
+
+## Accessor struct skeleton
+
+Here is a minimal accessor struct setup. Replace each callback with your actual implementation.
+
+```c
+#include <libunwind.h>
+
+static int my_find_proc_info(unw_addr_space_t as, unw_word_t ip,
+                              unw_proc_info_t *pip, int need_unwind_info,
+                              void *arg) {
+    /* look up unwind info for ip in the target */
+    return 0;
+}
+
+static void my_put_unwind_info(unw_addr_space_t as,
+                                unw_proc_info_t *pip, void *arg) {
+    /* free resources allocated by find_proc_info */
+}
+
+static int my_get_dyn_info_list_addr(unw_addr_space_t as,
+                                      unw_word_t *dilap, void *arg) {
+    return -UNW_ENOINFO;
+}
+
+static int my_access_mem(unw_addr_space_t as, unw_word_t addr,
+                          unw_word_t *valp, int write, void *arg) {
+    /* read/write word at addr in target */
+    return 0;
+}
+
+static int my_access_reg(unw_addr_space_t as, unw_regnum_t regnum,
+                          unw_word_t *valp, int write, void *arg) {
+    /* read/write register regnum in target */
+    return 0;
+}
+
+static int my_access_fpreg(unw_addr_space_t as, unw_regnum_t regnum,
+                             unw_fpreg_t *fpvalp, int write, void *arg) {
+    return -UNW_EBADREG;
+}
+
+static int my_resume(unw_addr_space_t as, unw_cursor_t *cp, void *arg) {
+    return -UNW_EINVAL;
+}
+
+static int my_get_proc_name(unw_addr_space_t as, unw_word_t addr,
+                              char *bufp, size_t buf_len,
+                              unw_word_t *offp, void *arg) {
+    return -UNW_ENOINFO;
+}
+
+static unw_accessors_t my_accessors = {
+    .find_proc_info        = my_find_proc_info,
+    .put_unwind_info       = my_put_unwind_info,
+    .get_dyn_info_list_addr = my_get_dyn_info_list_addr,
+    .access_mem            = my_access_mem,
+    .access_reg            = my_access_reg,
+    .access_fpreg          = my_access_fpreg,
+    .resume                = my_resume,
+    .get_proc_name         = my_get_proc_name,
+    .get_elf_filename      = NULL,
+    .ptrauth_insn_mask     = NULL,
+};
+```
+
+## Cross-platform unwinding
+
+When the target runs on a different architecture from the host, include the platform-specific libunwind header and link against the corresponding library instead of the generic one.
+
+```c
+/* To unwind an IA-64 target from any host: */
+#include <libunwind-ia64.h>
+```
+
+```bash
+# Link flags for cross-unwinding an IA-64 target
+gcc -o mytool mytool.c -lunwind-ia64
+
+# For x86 targets:
+gcc -o mytool mytool.c -lunwind-x86
+```
+
+<Note>
+A single source file can include only one libunwind header. To support multiple target architectures simultaneously, place each target's unwinding code in a separate compilation unit.
+</Note>
+
+For native (same-architecture) unwinding, use `#include <libunwind.h>` and link with `-lunwind`.
+
+## Host vs. target concepts
+
+| Term | Definition |
+|---|---|
+| **Host** | The machine running libunwind |
+| **Target** | The machine running the process being unwound |
+| **Native** | Host and target are the same platform |
+| **Cross-platform** | Host and target are different platforms |
+
+## Thread safety
+
+Remote unwinding routines use no internal locking. Each `unw_addr_space_t` and its associated opaque state must be used by only one thread at a time. If multiple threads need to unwind the same target concurrently, create separate address space objects and separate opaque state for each thread.

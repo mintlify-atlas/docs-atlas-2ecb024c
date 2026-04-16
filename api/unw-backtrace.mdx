@@ -1,0 +1,96 @@
+---
+title: "unw_backtrace — collect return address backtrace"
+description: "Fill an array with up to N return addresses from the current call stack. A convenient alternative to manually stepping with unw_step and unw_get_reg."
+---
+
+`unw_backtrace()` is a convenience function that fills a caller-supplied array with the return addresses of the current call chain, up to a specified maximum. It is equivalent to manually calling `unw_getcontext()`, `unw_init_local()`, and `unw_step()` in a loop, but significantly simpler to use when only the raw addresses are needed. A variant, `unw_backtrace2()`, accepts an explicit starting context and an optional signal-frame flag.
+
+`unw_backtrace()` is available for local unwinding only and is not available for remote unwinding.
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_backtrace(void **buffer, int size);
+int unw_backtrace2(void **buffer, int size, unw_context_t *ctxt, int flag);
+```
+
+## Parameters
+
+<ParamField path="buffer" type="void **" required>
+  Output array to fill with return addresses. The caller must allocate at least `size` pointers.
+</ParamField>
+
+<ParamField path="size" type="int" required>
+  Maximum number of addresses to store. Must be at least `1`.
+</ParamField>
+
+<ParamField path="ctxt" type="unw_context_t *">
+  (`unw_backtrace2` only.) Starting machine-state context. If `NULL`, the current machine state is captured automatically (equivalent to calling `unw_backtrace()`).
+</ParamField>
+
+<ParamField path="flag" type="int">
+  (`unw_backtrace2` only.) Pass `UNW_INIT_SIGNAL_FRAME` when `ctxt` was captured inside a `sigaction` handler and you want to collect only the frames **above** the signal delivery point. Pass `0` for normal operation.
+</ParamField>
+
+## Return value
+
+Returns the number of addresses stored in `buffer`. May be `0` if no frames were found or if `size` is `0`.
+
+## `backtrace()` compatibility
+
+libunwind weakly aliases the POSIX `backtrace()` function to `unw_backtrace()`. When a program that calls `backtrace()` (declared in `<execinfo.h>`) is linked against libunwind, the call is transparently redirected to `unw_backtrace()`. libunwind does **not** provide a prototype for `backtrace()`; include `<execinfo.h>` for the declaration.
+
+## Example
+
+Capture a backtrace and print each frame's procedure name and offset:
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+#define MAX_FRAMES 64
+
+void print_backtrace(void) {
+    void *buffer[MAX_FRAMES];
+    int n, i;
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_word_t off;
+    char sym[256];
+
+    /* Collect raw return addresses */
+    n = unw_backtrace(buffer, MAX_FRAMES);
+    printf("captured %d frames\n", n);
+
+    /* Symbolicate each address */
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    for (i = 0; i < n; i++) {
+        unw_word_t ip = (unw_word_t)(uintptr_t)buffer[i];
+        if (unw_get_proc_name_by_ip(unw_local_addr_space, ip,
+                                    sym, sizeof(sym), &off, NULL) == 0) {
+            printf("  [%2d] %s+0x%lx\n", i, sym, (long)off);
+        } else {
+            printf("  [%2d] 0x%lx\n", i, (long)ip);
+        }
+    }
+}
+```
+
+To collect frames starting from a signal handler context, use `unw_backtrace2()`:
+
+```c
+void signal_handler(int sig, siginfo_t *info, void *ucontext) {
+    void *buffer[MAX_FRAMES];
+    int n;
+
+    n = unw_backtrace2(buffer, MAX_FRAMES,
+                       (unw_context_t *)ucontext,
+                       UNW_INIT_SIGNAL_FRAME);
+    /* process buffer[0..n-1] */
+}
+```

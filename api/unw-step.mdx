@@ -1,0 +1,78 @@
+---
+title: "unw_step — move cursor to next older stack frame"
+description: "Advance an unwind cursor one frame toward the oldest caller. Returns positive if more frames remain, zero at end-of-chain, or negative on error."
+---
+
+`unw_step()` advances the unwind cursor one step toward older, less deeply nested stack frames. Each successful call moves the cursor from the current frame to the frame of its caller. You typically call `unw_step()` in a loop until it returns zero (end of chain) or a negative value (error), reading registers or procedure info at each frame as needed.
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_step(unw_cursor_t *cp);
+```
+
+## Parameters
+
+<ParamField path="cp" type="unw_cursor_t *" required>
+  Pointer to the cursor to advance. The cursor must have been initialized with `unw_init_local()` or `unw_init_remote()`. On success, the cursor is updated in place to refer to the next older frame.
+</ParamField>
+
+## Return value
+
+| Value | Meaning |
+|---|---|
+| Positive | The cursor was advanced successfully and refers to a valid stack frame. More frames may exist. |
+| `0` | The previous frame was the outermost frame in the call chain. Unwinding is complete. |
+| Negative | An error occurred. The cursor state is undefined after an error. |
+
+## Errors
+
+| Code | Description |
+|---|---|
+| `UNW_EUNSPEC` | An unspecified error occurred. |
+| `UNW_ENOINFO` | libunwind could not find the unwind information needed to step through the current frame. |
+| `UNW_EBADVERSION` | The unwind information has a version or format not understood by this build of libunwind. |
+| `UNW_EINVALIDIP` | The instruction pointer of the next frame is invalid (e.g., not properly aligned). |
+| `UNW_EBADFRAME` | The next stack frame is structurally invalid. |
+| `UNW_ESTOPUNWIND` | The `find_proc_info()` accessor callback returned `-UNW_ESTOPUNWIND`, requesting an early halt. |
+
+`unw_step()` may also propagate errors from the `find_proc_info()`, `get_dyn_info_list_addr()`, `access_mem()`, `access_reg()`, or `access_fpreg()` accessor callbacks.
+
+## Signal safety
+
+`unw_step()` is thread-safe. When the cursor operates in the local address space, it is also safe to call from a signal handler.
+
+## Example
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void show_backtrace(void) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_word_t ip, sp;
+    int ret;
+
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    /* Step through every frame in the call chain */
+    while ((ret = unw_step(&cursor)) > 0) {
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        unw_get_reg(&cursor, UNW_REG_SP, &sp);
+        printf("ip = %lx  sp = %lx\n", (long)ip, (long)sp);
+    }
+
+    if (ret < 0) {
+        fprintf(stderr, "unw_step error: %d\n", ret);
+    }
+}
+```
+
+<Tip>
+  To move "down" (toward newer frames), maintain two cursor variables — `curr` and `prev` — copying `curr` into `prev` before each `unw_step()` call. To retreat one frame, copy `prev` back to `curr`.
+</Tip>

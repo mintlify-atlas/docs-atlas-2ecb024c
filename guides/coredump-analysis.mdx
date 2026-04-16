@@ -1,0 +1,179 @@
+---
+title: "Post-mortem analysis with coredump unwinding"
+description: "Analyze crashed process stack traces from core files using libunwind's coredump remote (_UCD) interface for post-mortem debugging."
+---
+
+When a process terminates abnormally, the operating system can capture a *coredump* — a snapshot of the process's memory and register state at the moment of the crash. libunwind provides a lightweight interface to read these files and reconstruct stack traces for every thread of execution, without needing the original process to be running. Everything in this facility uses the `_UCD` prefix, which stands for *unwind via coredump*.
+
+## Key functions
+
+| Function | Description |
+|---|---|
+| `_UCD_create(filename)` | Load a coredump file and return an opaque `UCD_info *` handle |
+| `_UCD_destroy(ui)` | Free all resources held by a `UCD_info` handle |
+| `_UCD_get_num_threads(ui)` | Return the number of threads recorded in the coredump |
+| `_UCD_select_thread(ui, n)` | Select thread `n` as the subject for the next `unw_init_remote` call |
+| `_UCD_get_pid(ui)` | Return the PID of the crashed process |
+| `_UCD_get_cursig(ui)` | Return the signal number that terminated the process (if any) |
+
+## Step-by-step walkthrough
+
+<Steps>
+  <Step title="Create an address space">
+    Pass `&_UCD_accessors` to `unw_create_addr_space()`. This accessor struct knows how to read memory and registers from a coredump file rather than from a live process.
+
+    ```c
+    unw_addr_space_t as = unw_create_addr_space(&_UCD_accessors, 0);
+    if (!as) {
+        fprintf(stderr, "unw_create_addr_space() failed\n");
+        exit(1);
+    }
+    ```
+  </Step>
+  <Step title="Load the coredump file">
+    Call `_UCD_create()` with the path to the core file. On failure, it returns `NULL` (typically indicating an out-of-memory condition or an unreadable file).
+
+    ```c
+    struct UCD_info *ui = _UCD_create("/path/to/core");
+    if (!ui) {
+        fprintf(stderr, "_UCD_create() failed\n");
+        exit(1);
+    }
+    ```
+  </Step>
+  <Step title="Select a thread">
+    Use `_UCD_get_num_threads()` to discover how many threads are in the dump, then `_UCD_select_thread()` to position the accessor on the desired thread before initializing the cursor.
+
+    ```c
+    int num_threads = _UCD_get_num_threads(ui);
+    _UCD_select_thread(ui, 0);   /* select thread 0 */
+    ```
+  </Step>
+  <Step title="Initialize the cursor">
+    Call `unw_init_remote()` with the address space and the UCD handle. The accessors will read the selected thread's register state from the coredump.
+
+    ```c
+    unw_cursor_t cursor;
+    int ret = unw_init_remote(&cursor, as, ui);
+    if (ret < 0) {
+        fprintf(stderr, "unw_init_remote() failed: %d\n", ret);
+        exit(1);
+    }
+    ```
+  </Step>
+  <Step title="Walk the call frames">
+    Step through frames with `unw_step()` and read registers or procedure names as needed.
+
+    ```c
+    do {
+        unw_word_t ip, sp;
+        char name[256];
+        unw_word_t offset;
+
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        unw_get_reg(&cursor, UNW_REG_SP, &sp);
+
+        if (unw_get_proc_name(&cursor, name, sizeof(name), &offset) == 0)
+            printf("  %s+0x%lx\n", name, (long)offset);
+        else
+            printf("  <unknown>  ip=%lx\n", (long)ip);
+    } while (unw_step(&cursor) > 0);
+    ```
+  </Step>
+  <Step title="Clean up">
+    Call `_UCD_destroy()` to release the coredump handle and `unw_destroy_addr_space()` to release the address space.
+
+    ```c
+    _UCD_destroy(ui);
+    unw_destroy_addr_space(as);
+    ```
+  </Step>
+</Steps>
+
+## Complete multi-thread example
+
+The following program iterates over every thread in a core file and prints a stack trace for each one.
+
+```c
+#include <libunwind-coredump.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        fprintf(stderr, "usage: %s <corefile>\n", argv[0]);
+        return 1;
+    }
+
+    unw_addr_space_t as = unw_create_addr_space(&_UCD_accessors, 0);
+    if (!as) {
+        fprintf(stderr, "unw_create_addr_space() failed\n");
+        return 1;
+    }
+
+    struct UCD_info *ui = _UCD_create(argv[1]);
+    if (!ui) {
+        fprintf(stderr, "_UCD_create(%s) failed\n", argv[1]);
+        return 1;
+    }
+
+    printf("PID: %d  signal: %d\n",
+           (int)_UCD_get_pid(ui), _UCD_get_cursig(ui));
+
+    int num_threads = _UCD_get_num_threads(ui);
+    printf("Threads: %d\n\n", num_threads);
+
+    for (int thr = 0; thr < num_threads; thr++) {
+        printf("-- Thread %d --\n", thr);
+        _UCD_select_thread(ui, thr);
+
+        unw_cursor_t cursor;
+        int ret = unw_init_remote(&cursor, as, ui);
+        if (ret < 0) {
+            fprintf(stderr, "  unw_init_remote() failed: %d\n", ret);
+            continue;
+        }
+
+        int frame = 0;
+        do {
+            unw_word_t ip, sp;
+            char name[256];
+            unw_word_t offset;
+
+            unw_get_reg(&cursor, UNW_REG_IP, &ip);
+            unw_get_reg(&cursor, UNW_REG_SP, &sp);
+
+            if (unw_get_proc_name(&cursor, name, sizeof(name), &offset) == 0)
+                printf("  #%-2d  %s+0x%lx  (ip=%lx)\n",
+                       frame, name, (long)offset, (long)ip);
+            else
+                printf("  #%-2d  <unknown>  (ip=%lx)\n", frame, (long)ip);
+
+            frame++;
+        } while ((ret = unw_step(&cursor)) > 0);
+
+        if (ret < 0)
+            fprintf(stderr, "  unwind failed: %d\n", ret);
+
+        printf("\n");
+    }
+
+    _UCD_destroy(ui);
+    unw_destroy_addr_space(as);
+    return 0;
+}
+```
+
+## Thread safety
+
+A single `UCD_info` structure must not be shared between threads. No explicit locking is used inside the `_UCD` facility. As long as each thread uses its own `_UCD_create`-allocated handle, the facility is thread-safe.
+
+## Link flags
+
+```bash
+gcc -o coredump-tool coredump-tool.c -lunwind-coredump -lunwind-generic
+```
+
+<Note>
+`-lunwind-coredump` provides the `_UCD_*` functions. `-lunwind-generic` provides the platform-independent unwinding core. On some configurations you may also need `-lunwind` for the target-architecture support.
+</Note>

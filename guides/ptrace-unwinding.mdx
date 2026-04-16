@@ -1,0 +1,181 @@
+---
+title: "Unwinding remote processes with ptrace"
+description: "Use libunwind's ready-to-use ptrace accessor callbacks (_UPT) to walk the call stack of another process via the ptrace(2) system call interface."
+---
+
+The `ptrace(2)` system call lets one process read the memory and register state of another. libunwind ships a ready-to-use set of accessor callbacks that use `ptrace` to perform remote unwinding, removing the need to write those callbacks yourself. Everything in this facility carries the `_UPT` prefix, which stands for *unwind via ptrace*.
+
+## Complete example
+
+The following program takes a PID on the command line, attaches to that process's already-running state using `_UPT_create`, and prints the procedure info for every frame on the stack.
+
+```c
+#include <libunwind-ptrace.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int
+main (int argc, char **argv)
+{
+    if (argc != 2) {
+        fprintf (stderr, "usage: %s PID\n", argv[0]);
+        exit (EXIT_FAILURE);
+    }
+
+    char *endptr;
+    pid_t target_pid = strtoul (argv[1], &endptr, 10);
+    if (target_pid == 0 && argv[1] == endptr) {
+        fprintf (stderr, "usage: %s PID\n", argv[0]);
+        exit (EXIT_FAILURE);
+    }
+
+    unw_addr_space_t as = unw_create_addr_space (&_UPT_accessors, 0);
+    if (!as) {
+        fprintf (stderr, "unw_create_addr_space() failed");
+        exit (EXIT_FAILURE);
+    }
+
+    void *ui = _UPT_create (target_pid);
+    if (!ui) {
+        fprintf (stderr, "_UPT_create() failed");
+        exit (EXIT_FAILURE);
+    }
+
+    unw_cursor_t cursor;
+    int ret = unw_init_remote (&cursor, as, ui);
+    if (ret < 0) {
+        fprintf (stderr, "unw_init_remote() failed: ret=%d\n", ret);
+        exit (EXIT_FAILURE);
+    }
+
+    do {
+        unw_proc_info_t pi;
+        ret = unw_get_proc_info (&cursor, &pi);
+        if (ret == -UNW_ENOINFO) {
+            fprintf (stdout, "no info\n");
+        } else if (ret >= 0) {
+            printf ("\tproc=%#016lx-%#016lx\thandler=%#016lx lsda=%#016lx",
+                    (long) pi.start_ip, (long) pi.end_ip,
+                    (long) pi.handler, (long) pi.lsda);
+        }
+        ret = unw_step (&cursor);
+    } while (ret > 0);
+
+    if (ret < 0) {
+        fprintf (stderr, "unwind failed with ret=%d\n", ret);
+        exit (EXIT_FAILURE);
+    }
+
+    _UPT_destroy (ui);
+    unw_destroy_addr_space (as);
+    exit (EXIT_SUCCESS);
+}
+```
+
+## Step-by-step walkthrough
+
+<Steps>
+  <Step title="Create an address space">
+    Pass `&_UPT_accessors` as the first argument to `unw_create_addr_space()`. This pre-populated accessor struct implements all required callbacks using `ptrace`.
+
+    ```c
+    unw_addr_space_t as = unw_create_addr_space(&_UPT_accessors, 0);
+    ```
+
+    The second argument sets the target byte order; `0` selects native byte order.
+  </Step>
+  <Step title="Attach to the target process">
+    The target must be stopped under `ptrace` before unwinding. You can either:
+
+    - Fork a child, call `PTRACE_TRACEME`, then `execve` the target binary.
+    - Attach to an already-running process with `PTRACE_ATTACH` and wait for it to stop.
+
+    `_UPT_create` does not attach for you; your code is responsible for establishing the `ptrace` relationship.
+  </Step>
+  <Step title="Create a UPT info structure">
+    Call `_UPT_create()` with the target process's PID. This allocates an opaque `UPT_info` structure that holds per-target state.
+
+    ```c
+    void *ui = _UPT_create(target_pid);
+    if (!ui) {
+        /* typically out of memory */
+    }
+    ```
+  </Step>
+  <Step title="Initialize the cursor">
+    Pass the opaque pointer as the third argument to `unw_init_remote()`. libunwind passes it unchanged to every accessor callback.
+
+    ```c
+    unw_cursor_t cursor;
+    int ret = unw_init_remote(&cursor, as, ui);
+    ```
+  </Step>
+  <Step title="Walk the call frames">
+    Use `unw_step()` in a loop, reading registers or procedure info at each frame exactly as in the local case.
+
+    ```c
+    do {
+        unw_word_t ip;
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        printf("ip = %lx\n", (long)ip);
+    } while (unw_step(&cursor) > 0);
+    ```
+  </Step>
+  <Step title="Clean up">
+    Call `_UPT_destroy()` to free the UPT info structure, then `unw_destroy_addr_space()` to release the address space.
+
+    ```c
+    _UPT_destroy(ui);
+    unw_destroy_addr_space(as);
+    ```
+  </Step>
+</Steps>
+
+## Resuming the target with _UPT_resume()
+
+`_UPT_resume()` resumes the target process by issuing a `ptrace(PTRACE_CONT, ...)` call. It corresponds to the `resume` callback in `_UPT_accessors`.
+
+```c
+/* Resume the stopped target */
+_UPT_resume(as, &cursor, ui);
+```
+
+## Individual callbacks
+
+In most cases, using `_UPT_accessors` directly is the right choice. If you need only a subset of the callbacks — for example, to compose your own accessor struct — each callback is also available as a standalone function:
+
+<AccordionGroup>
+  <Accordion title="Available _UPT callback functions">
+
+  | Function | Purpose |
+  |---|---|
+  | `_UPT_find_proc_info` | Look up unwind info for an IP via `ptrace` |
+  | `_UPT_put_unwind_info` | Release resources from `find_proc_info` |
+  | `_UPT_get_dyn_info_list_addr` | Return dynamic unwind info list address |
+  | `_UPT_access_mem` | Read/write a word of target memory |
+  | `_UPT_access_reg` | Read/write a target register |
+  | `_UPT_access_fpreg` | Read/write a target floating-point register |
+  | `_UPT_get_proc_name` | Get procedure name for an address |
+  | `_UPT_resume` | Resume target via `PTRACE_CONT` |
+
+  Note that referencing individual functions rather than `_UPT_accessors` prevents static initialization of the struct and links all callback functions into the binary even if unused.
+  </Accordion>
+</AccordionGroup>
+
+## Availability
+
+The ptrace remote is only available on builds configured for native (non-cross) unwinding. It is not present in libunwind versions configured for cross-platform unwinding, because `ptrace(2)` operates within a single machine only.
+
+## Thread safety
+
+A single `UPT_info` structure must not be shared between threads. No internal locking is used. As long as each thread uses its own `_UPT_create`-allocated structure, the facility is thread-safe.
+
+## Link flags
+
+```bash
+gcc -o myapp myapp.c -lunwind-ptrace -lunwind-generic
+```
+
+<Note>
+`-lunwind-ptrace` provides the `_UPT_*` functions. `-lunwind-generic` provides the platform-independent unwinding core. You may also need `-lunwind` for the target-architecture-specific support.
+</Note>

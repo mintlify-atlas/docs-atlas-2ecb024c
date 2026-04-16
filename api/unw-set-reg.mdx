@@ -1,0 +1,86 @@
+---
+title: "unw_set_reg — write a saved integer register"
+description: "Modify the saved value of a preserved register in the current frame. Used before unw_resume to alter execution state for exception handling."
+---
+
+`unw_set_reg()` writes a new value into the saved copy of an integer register within the frame identified by the cursor. The change takes effect when execution resumes — either through `unw_resume()` or by returning normally through the unwound frames. The most common use is to modify `UNW_REG_IP` or exception-argument registers before calling `unw_resume()` to implement exception dispatch or non-local gotos.
+
+For floating-point registers whose values do not fit in a single `unw_word_t`, use `unw_set_fpreg()` instead.
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_set_reg(unw_cursor_t *cp, unw_regnum_t reg, unw_word_t val);
+int unw_set_fpreg(unw_cursor_t *cp, unw_regnum_t reg, unw_fpreg_t val);
+```
+
+## Parameters
+
+<ParamField path="cp" type="unw_cursor_t *" required>
+  Pointer to the cursor identifying the frame in which to write. The cursor must have been initialized and not yet returned an error from `unw_step()`.
+</ParamField>
+
+<ParamField path="reg" type="unw_regnum_t" required>
+  Register number to write. `UNW_REG_IP` (instruction pointer) is writable. `UNW_REG_SP` (stack pointer) is **read-only** — attempting to write it returns `UNW_EREADONLYREG`. Architecture-specific register numbers are described in the platform manual pages. Use `unw_is_fpreg()` to check whether a number refers to a floating-point register.
+</ParamField>
+
+<ParamField path="val" type="unw_word_t" required>
+  The value to store in the register. For `unw_set_fpreg()`, the type is `unw_fpreg_t` instead.
+</ParamField>
+
+## Return value
+
+Returns `0` on success, or the negative value of one of the error codes below on failure.
+
+## Errors
+
+| Code | Description |
+|---|---|
+| `UNW_EUNSPEC` | An unspecified error occurred. |
+| `UNW_EBADREG` | The register number is invalid or the register is not accessible in the current frame. |
+| `UNW_EREADONLYREG` | An attempt was made to write a read-only register. `UNW_REG_SP` always returns this error. |
+
+`unw_set_reg()` may also propagate errors from the `access_mem()`, `access_reg()`, or `access_fpreg()` accessor callbacks.
+
+## Signal safety
+
+`unw_set_reg()` is thread-safe and signal-safe.
+
+<Warning>
+  `UNW_REG_SP` is read-only. Writing it always fails with `UNW_EREADONLYREG`.
+</Warning>
+
+## Example
+
+The typical pattern for exception handling: walk frames to find the handler, set the instruction pointer to the handler address, then resume execution.
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void dispatch_exception(unw_word_t handler_ip) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_proc_info_t pi;
+
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    /* Walk frames to find the one containing the handler */
+    while (unw_step(&cursor) > 0) {
+        unw_get_proc_info(&cursor, &pi);
+        if (pi.handler != 0) {
+            /* Redirect IP to the exception handler */
+            unw_set_reg(&cursor, UNW_REG_IP, handler_ip);
+
+            /* Transfer control — does not return */
+            unw_resume(&cursor);
+        }
+    }
+
+    fprintf(stderr, "no exception handler found\n");
+}
+```

@@ -1,0 +1,196 @@
+---
+title: "Install libunwind from source"
+description: "Step-by-step instructions to build and install libunwind using autotools or CMake on Linux, FreeBSD, HP-UX, Solaris, and other supported systems."
+---
+
+libunwind is distributed as source code and must be built before use. The standard build system is autotools (autoconf + automake + libtool), which works on all supported platforms. A CMake build is also available for cross-compilation scenarios targeting Windows via MSVC. This page covers both methods and includes platform-specific notes for configurations that require non-default flags.
+
+## Prerequisites
+
+Before building, make sure the following tools are available on your system:
+
+- **C compiler** — GCC or Clang (or Intel `icc` for IA-64 targets)
+- **autoconf**, **automake**, and **libtool** — required for the autotools build, and for running `autoreconf` when building from a git checkout
+- **make** — GNU make is recommended
+
+<Note>
+  If you are building from a released tarball rather than a git checkout, the `configure` script is already generated and you can skip the `autoreconf -i` step.
+</Note>
+
+## Autotools build
+
+<Steps>
+  <Step title="Generate the build system (git checkout only)">
+    If you cloned the repository from git, regenerate the build system files using `autoreconf`. This step requires libtool to be installed.
+
+    ```bash
+    autoreconf -i
+    ```
+
+    This step is not needed when building from a release tarball.
+  </Step>
+
+  <Step title="Configure">
+    Run `./configure` to detect your platform and set up the build. Use `--prefix` to control the installation directory. The default prefix is `/usr/local`, which installs `libunwind.a` to `/usr/local/lib` and `libunwind.h` to `/usr/local/include`.
+
+    ```bash
+    ./configure --prefix=/usr/local
+    ```
+
+    See the [configure options](#configure-options) section below for additional flags.
+  </Step>
+
+  <Step title="Build">
+    Compile the library.
+
+    ```bash
+    make
+    ```
+  </Step>
+
+  <Step title="Install">
+    Install the library and headers to the configured prefix.
+
+    ```bash
+    make install
+    ```
+  </Step>
+</Steps>
+
+## Configure options
+
+The following flags are worth knowing when configuring libunwind for specific environments:
+
+| Flag | Description |
+|---|---|
+| `--prefix=PATH` | Installation root. Defaults to `/usr/local`. |
+| `--enable-debug-frame` | Enable reading of `.debug_frame` sections for unwind info (useful when DWARF EH frame data is absent). |
+| `--enable-coredump` | Build `libunwind-coredump` for analyzing coredump files. Auto-detected on supported architectures. |
+| `--enable-ptrace` | Build `libunwind-ptrace` for remote unwinding via ptrace. Auto-detected when `sys/ptrace.h` is available. |
+| `--enable-setjmp` | Build `libunwind-setjmp` as a replacement for the C library's `setjmp`/`longjmp`. |
+| `CC=compiler` | Override the C compiler. |
+| `CXX=compiler` | Override the C++ compiler. |
+| `CFLAGS=flags` | Set additional C compiler flags (optimization, architecture-specific options). |
+
+## Platform-specific notes
+
+<Tabs>
+  <Tab title="Linux">
+    The standard build instructions apply without modification on Linux. All features including ptrace and coredump support are auto-detected.
+
+    ```bash
+    ./configure --prefix=/usr/local
+    make
+    make install
+    ```
+
+    On x86-64, all regression tests are expected to pass. On x86, the `test-ptrace` test is expected to fail.
+  </Tab>
+
+  <Tab title="HP-UX">
+    libunwind must be built with GCC on HP-UX. Use the `-mlp64` flag to target the 64-bit LP64 ABI. 32-bit (ILP32) binaries are not supported.
+
+    ```bash
+    ./configure CFLAGS="-g -O2 -mlp64" CXXFLAGS="-g -O2 -mlp64"
+    make
+    make install
+    ```
+
+    `make check` is not supported on HP-UX. A limited set of test programs can be run manually from the `tests/` directory.
+  </Tab>
+
+  <Tab title="PowerPC64">
+    Use `-m64` to force a 64-bit build. If your processor supports AltiVec vector registers, add `-maltivec` to enable them.
+
+    ```bash
+    ./configure CFLAGS="-g -O2 -m64" CXXFLAGS="-g -O2 -m64"
+    make
+    ```
+
+    To check whether AltiVec is supported on your CPU:
+
+    ```bash
+    grep altivec /proc/cpuinfo
+    ```
+
+    If the output includes a line like `cpu: PPC970, altivec supported`, rebuild with:
+
+    ```bash
+    ./configure CFLAGS="-g -O2 -m64 -maltivec" CXXFLAGS="-g -O2 -m64 -maltivec"
+    ```
+
+    <Tip>
+      If backtracing fails on PowerPC64, try disabling optimizations with `-O0`. Some older GCC versions produce incorrect code at higher optimization levels.
+    </Tip>
+  </Tab>
+
+  <Tab title="FreeBSD">
+    The standard build instructions apply. On older FreeBSD releases you may need the `libexecinfo` port to run some tests, but this dependency was removed in 2017 and is no longer required.
+
+    ```bash
+    ./configure --prefix=/usr/local
+    make
+    make install
+    ```
+  </Tab>
+
+  <Tab title="Intel compiler (icc)">
+    Starting with version 8, the Intel compiler for IA-64 uses the name `icc`. Configure with explicit compiler and flag overrides. The `CCAS=gcc` setting is required because `icc` does not support assembly.
+
+    ```bash
+    ./configure CC=icc CFLAGS="-g -O3 -ip" \
+        CXX=icc CCAS=gcc CCASFLAGS=-g \
+        LDFLAGS="-L$PWD/src/.libs"
+    make
+    ```
+  </Tab>
+</Tabs>
+
+## CMake build
+
+A CMake build is available for cross-compilation targeting Windows via MSVC. It requires setting the `TARGET` environment variable to specify the target architecture.
+
+<Note>
+  The CMake build currently targets Visual Studio generators only and supports remote-only unwinding (`UNW_REMOTE_ONLY`). For native Linux, FreeBSD, or macOS builds, use autotools.
+</Note>
+
+Supported `TARGET` values are:
+
+- `x86_64-linux-gnu`
+- `aarch64-linux-gnu`
+- `arm-linux-gnueabihf`
+- `s390x-linux-gnu`
+- `loongarch64-linux-gnu`
+
+```bash
+export TARGET=x86_64-linux-gnu
+cmake -G "Visual Studio 17 2022" -B build .
+cmake --build build
+```
+
+The CMake build requires CMake 3.16.1 or later and uses the C11 standard (`CMAKE_C_STANDARD 11`).
+
+## Regression testing
+
+After building, run the regression test suite to verify the installation:
+
+```bash
+make check
+```
+
+Test results vary by platform. Some failures are expected and documented:
+
+- **x86 Linux** — `test-ptrace` is expected to fail.
+- **PA-RISC Linux** — Several tests fail due to missing unwind info in the C library.
+- **HP-UX** — `make check` is unsupported; most tests will fail or not terminate.
+- **ppc64-linux-gnu** — Several concurrent and signal-resume tests are expected to fail.
+- **Solaris x86-64** — 27 of 33 tests pass; 6 tests consistently fail.
+
+## Performance testing
+
+The distribution includes basic performance tests that measure the cost of common libunwind operations. Run them after building:
+
+```bash
+cd tests
+make perf
+```

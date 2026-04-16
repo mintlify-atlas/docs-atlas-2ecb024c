@@ -1,0 +1,75 @@
+---
+title: "unw_get_reg — read a saved integer register"
+description: "Read the value of a preserved (callee-saved) integer register from the current stack frame. Also reads the instruction pointer and stack pointer."
+---
+
+`unw_get_reg()` reads the saved value of an integer (general-purpose) register from the stack frame identified by the cursor. For ordinary frames, only preserved (callee-saved) registers and frame-related registers such as `UNW_REG_IP` and `UNW_REG_SP` are accessible. In signal frames, all registers — including caller-saved (scratch) registers — are typically accessible because the signal trampoline saves the full register file.
+
+For floating-point registers whose values do not fit in a single `unw_word_t`, use `unw_get_fpreg()` instead.
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_get_reg(unw_cursor_t *cp, unw_regnum_t reg, unw_word_t *valp);
+int unw_get_fpreg(unw_cursor_t *cp, unw_regnum_t reg, unw_fpreg_t *valp);
+```
+
+## Parameters
+
+<ParamField path="cp" type="unw_cursor_t *" required>
+  Pointer to the cursor identifying the frame from which to read. The cursor must have been initialized and not yet returned an error from `unw_step()`.
+</ParamField>
+
+<ParamField path="reg" type="unw_regnum_t" required>
+  Register number to read. Use `UNW_REG_IP` for the instruction pointer or `UNW_REG_SP` for the stack pointer on any architecture. Architecture-specific register numbers are described in the platform-specific manual pages (e.g., `libunwind-ia64(3)`). Use `unw_is_fpreg()` to check whether a register number refers to a floating-point register.
+</ParamField>
+
+<ParamField path="valp" type="unw_word_t *" required>
+  Output. On success, the register value is stored at this address. For `unw_get_fpreg()`, the type is `unw_fpreg_t *` instead.
+</ParamField>
+
+## Return value
+
+Returns `0` on success, or the negative value of one of the error codes below on failure.
+
+## Errors
+
+| Code | Description |
+|---|---|
+| `UNW_EUNSPEC` | An unspecified error occurred. |
+| `UNW_EBADREG` | The register number is invalid or the register is not accessible in the current frame (e.g., a caller-saved register in a non-signal frame). |
+
+`unw_get_reg()` may also propagate errors from the `access_mem()`, `access_reg()`, or `access_fpreg()` accessor callbacks.
+
+## Signal safety
+
+`unw_get_reg()` is thread-safe and signal-safe.
+
+## Example
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void print_ip_sp(void) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_word_t ip, sp;
+
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    /* Read IP and SP for each frame in the call chain */
+    while (unw_step(&cursor) > 0) {
+        if (unw_get_reg(&cursor, UNW_REG_IP, &ip) < 0 ||
+            unw_get_reg(&cursor, UNW_REG_SP, &sp) < 0) {
+            fprintf(stderr, "failed to read registers\n");
+            break;
+        }
+        printf("ip = 0x%lx  sp = 0x%lx\n", (long)ip, (long)sp);
+    }
+}
+```

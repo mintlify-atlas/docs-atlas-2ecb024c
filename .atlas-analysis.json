@@ -1,0 +1,132 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "libunwind",
+  "projectDescription": "A portable and efficient C library for unwinding call stacks in ELF programs, supporting both local (in-process) and remote (cross-process/cross-platform) unwinding across a wide range of architectures.",
+  "theme": "aspen",
+  "primaryColor": "#2D6A9F",
+  "lightColor": "#5B9BD5",
+  "darkColor": "#1A3F5C",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/local-unwinding",
+              "guides/remote-unwinding",
+              "guides/ptrace-unwinding",
+              "guides/coredump-analysis",
+              "guides/dynamic-unwind-info",
+              "guides/setjmp-longjmp"
+            ]
+          },
+          {
+            "group": "Platform Support",
+            "pages": [
+              "platforms/overview",
+              "platforms/building"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core API",
+            "pages": [
+              "api/overview",
+              "api/unw-getcontext",
+              "api/unw-init-local",
+              "api/unw-init-remote",
+              "api/unw-step",
+              "api/unw-resume",
+              "api/unw-get-reg",
+              "api/unw-set-reg",
+              "api/unw-get-proc-info",
+              "api/unw-get-proc-name",
+              "api/unw-backtrace"
+            ]
+          },
+          {
+            "group": "Address Spaces & Caching",
+            "pages": [
+              "api/unw-create-addr-space",
+              "api/unw-destroy-addr-space",
+              "api/unw-get-accessors",
+              "api/unw-flush-cache",
+              "api/unw-set-caching-policy"
+            ]
+          },
+          {
+            "group": "Dynamic Unwind Info",
+            "pages": [
+              "api/dyn-register",
+              "api/dyn-cancel"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Local unwinding: efficiently unwind the current process's call stack",
+    "Remote unwinding: unwind call stacks in other processes via ptrace or coredump",
+    "Cross-platform support: unwind across different architectures from a single host",
+    "Dynamic unwind info registration for JIT-compiled code (_U_dyn_register/_U_dyn_cancel)",
+    "Coredump analysis: post-mortem stack unwinding from core files",
+    "Drop-in setjmp/longjmp replacement via libunwind-setjmp",
+    "Exception handling ABI support (Itanium C++ ABI)",
+    "Thread-safe and signal-safe local unwinding",
+    "Configurable caching policies for performance tuning",
+    "Broad architecture support: x86, x86-64, ARM, AArch64, MIPS, RISC-V, PPC, IA-64, and more"
+  ],
+  "publicApiSurface": [
+    "unw_getcontext(unw_context_t *)",
+    "unw_init_local(unw_cursor_t *, unw_context_t *)",
+    "unw_init_local2(unw_cursor_t *, unw_context_t *, int flags)",
+    "unw_init_remote(unw_cursor_t *, unw_addr_space_t, void *)",
+    "unw_step(unw_cursor_t *)",
+    "unw_resume(unw_cursor_t *)",
+    "unw_get_reg(unw_cursor_t *, unw_regnum_t, unw_word_t *)",
+    "unw_set_reg(unw_cursor_t *, unw_regnum_t, unw_word_t)",
+    "unw_get_fpreg(unw_cursor_t *, unw_regnum_t, unw_fpreg_t *)",
+    "unw_set_fpreg(unw_cursor_t *, unw_regnum_t, unw_fpreg_t)",
+    "unw_get_proc_info(unw_cursor_t *, unw_proc_info_t *)",
+    "unw_get_proc_info_by_ip(unw_addr_space_t, unw_word_t, unw_proc_info_t *, void *)",
+    "unw_get_proc_name(unw_cursor_t *, char *, size_t, unw_word_t *)",
+    "unw_get_proc_name_by_ip(unw_addr_space_t, unw_word_t, char *, size_t, unw_word_t *, void *)",
+    "unw_get_elf_filename(unw_cursor_t *, char *, size_t, unw_word_t *)",
+    "unw_get_elf_filename_by_ip(unw_addr_space_t, unw_word_t, char *, size_t, unw_word_t *, void *)",
+    "unw_backtrace(void **, int)",
+    "unw_backtrace2(void **, int, unw_context_t *, int)",
+    "unw_create_addr_space(unw_accessors_t *, int)",
+    "unw_destroy_addr_space(unw_addr_space_t)",
+    "unw_get_accessors(unw_addr_space_t)",
+    "unw_flush_cache(unw_addr_space_t, unw_word_t, unw_word_t)",
+    "unw_set_caching_policy(unw_addr_space_t, unw_caching_policy_t)",
+    "unw_set_cache_size(unw_addr_space_t, size_t, int)",
+    "unw_set_iterate_phdr_function(unw_addr_space_t, unw_iterate_phdr_func_t)",
+    "unw_regname(unw_regnum_t)",
+    "unw_strerror(int)",
+    "unw_is_signal_frame(unw_cursor_t *)",
+    "unw_is_fpreg(unw_regnum_t)",
+    "unw_get_save_loc(unw_cursor_t *, int, unw_save_loc_t *)",
+    "unw_reg_states_iterate(unw_cursor_t *, unw_reg_states_callback, void *)",
+    "unw_apply_reg_state(unw_cursor_t *, void *)",
+    "_U_dyn_register(unw_dyn_info_t *)",
+    "_U_dyn_cancel(unw_dyn_info_t *)",
+    "_UPT_create(pid_t) / _UPT_destroy(void *) [ptrace remote]",
+    "_UCD_create(const char *) / _UCD_destroy(struct UCD_info *) [coredump remote]"
+  ]
+}

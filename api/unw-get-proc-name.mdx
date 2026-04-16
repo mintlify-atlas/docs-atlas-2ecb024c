@@ -1,0 +1,117 @@
+---
+title: "unw_get_proc_name — look up procedure name"
+description: "Retrieve the name of the procedure at the current cursor position, optionally including a byte offset from the start of the function."
+---
+
+`unw_get_proc_name()` looks up the name of the procedure that created the stack frame currently identified by the cursor and writes it into a caller-supplied buffer. It also returns a byte offset from the start of the procedure to the saved instruction pointer, which is useful for symbolication. Companion functions look up names by IP address directly, or retrieve the path of the ELF file containing the instruction pointer.
+
+<Note>
+  Symbol availability depends on whether the binary was compiled with debug symbols or exports a dynamic symbol table. When symbol information is stripped, `unw_get_proc_name()` may return the name of a nearby label or a preceding procedure. In that case, the returned offset is still accurate relative to the returned name: `name_address + offset == saved_ip`.
+</Note>
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_get_proc_name(unw_cursor_t *cp, char *bufp, size_t len,
+                      unw_word_t *offp);
+
+int unw_get_proc_name_by_ip(unw_addr_space_t as, unw_word_t ip,
+                             char *bufp, size_t len,
+                             unw_word_t *offp, void *arg);
+
+int unw_get_elf_filename(unw_cursor_t *cp, char *bufp, size_t len,
+                         unw_word_t *offp);
+
+int unw_get_elf_filename_by_ip(unw_addr_space_t as, unw_word_t ip,
+                                char *bufp, size_t len,
+                                unw_word_t *offp, void *arg);
+```
+
+## Parameters
+
+<ParamField path="cp" type="unw_cursor_t *" required>
+  (Cursor variants.) Pointer to the cursor identifying the frame to query.
+</ParamField>
+
+<ParamField path="as" type="unw_addr_space_t" required>
+  (By-IP variants.) Address space in which `ip` should be resolved.
+</ParamField>
+
+<ParamField path="ip" type="unw_word_t" required>
+  (By-IP variants.) Instruction pointer value to look up.
+</ParamField>
+
+<ParamField path="bufp" type="char *" required>
+  Output buffer that receives the null-terminated procedure name or ELF filename. On `UNW_ENOMEM`, a truncated name is written; the buffer is always null-terminated.
+</ParamField>
+
+<ParamField path="len" type="size_t" required>
+  Size of `bufp` in bytes, including the null terminator.
+</ParamField>
+
+<ParamField path="offp" type="unw_word_t *" required>
+  Output. Receives the byte offset from the start of the returned name (procedure start address or ELF load address) to the saved instruction pointer. May be `NULL` if the offset is not needed.
+</ParamField>
+
+<ParamField path="arg" type="void *" required>
+  (By-IP variants.) Opaque argument forwarded to accessor callbacks. See `unw_init_remote()`.
+</ParamField>
+
+## Return value
+
+Returns `0` on success, or the negative value of one of the error codes below on failure.
+
+## Errors
+
+| Code | Description |
+|---|---|
+| `UNW_EUNSPEC` | An unspecified error occurred. |
+| `UNW_ENOINFO` | The procedure name (or ELF filename) could not be determined. |
+| `UNW_ENOMEM` | The name is longer than `len - 1` bytes. A truncated, null-terminated version has been written to `bufp`. |
+
+`unw_get_proc_name()` may also propagate errors from the `access_mem()` accessor callback.
+
+## Signal safety
+
+`unw_get_proc_name()` is thread-safe. When the cursor operates in the local address space, it is also safe to call from a signal handler.
+
+## Example
+
+Print a human-readable backtrace with procedure names, offsets, and ELF filenames:
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void print_backtrace(void) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_word_t ip, off;
+    char sym[256];
+    char fname[256];
+
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    while (unw_step(&cursor) > 0) {
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+
+        /* Look up the procedure name and offset */
+        if (unw_get_proc_name(&cursor, sym, sizeof(sym), &off) == 0) {
+            printf("  %s+0x%lx", sym, (long)off);
+        } else {
+            printf("  <unknown> [0x%lx]", (long)ip);
+        }
+
+        /* Look up the containing ELF file */
+        if (unw_get_elf_filename(&cursor, fname, sizeof(fname), &off) == 0) {
+            printf("  (%s+0x%lx)", fname, (long)off);
+        }
+
+        printf("\n");
+    }
+}
+```

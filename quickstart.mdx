@@ -1,80 +1,145 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Get started with libunwind"
+description: "Learn how to capture and walk a program's call stack using libunwind in three steps, with a complete working C example you can compile and run."
 ---
 
-## Get started in three steps
+libunwind makes it straightforward to inspect a running program's call stack. This guide walks you through writing a stack backtrace printer from scratch — from capturing the initial machine state to resolving procedure names for each frame.
 
-Get your documentation site running locally and make your first customization.
+## Prerequisites
 
-### Step 1: Set up your local environment
+Before you begin, make sure libunwind is installed on your system. See the [installation guide](/installation) for build instructions.
+
+## Printing a basic stack trace
+
+The following example captures the current call stack and prints the instruction pointer and stack pointer for each frame. This is the canonical example from the libunwind documentation.
+
+```c quickstart.c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void show_backtrace(void) {
+  unw_cursor_t cursor;
+  unw_context_t uc;
+  unw_word_t ip, sp;
+
+  unw_getcontext(&uc);
+  unw_init_local(&cursor, &uc);
+  while (unw_step(&cursor) > 0) {
+    unw_get_reg(&cursor, UNW_REG_IP, &ip);
+    unw_get_reg(&cursor, UNW_REG_SP, &sp);
+    printf("ip = %lx, sp = %lx\n", (long)ip, (long)sp);
+  }
+}
+
+int main(void) {
+  show_backtrace();
+  return 0;
+}
+```
+
+Compile and run:
+
+```bash
+gcc -o quickstart quickstart.c -lunwind
+./quickstart
+```
+
+You should see output like:
+
+```
+ip = 7f3a1b2c3d4e, sp = 7ffd5e6a7b8c
+ip = 7f3a1b2c4f10, sp = 7ffd5e6a7ba0
+...
+```
+
+## Adding procedure names
+
+Raw instruction pointers are hard to interpret. Use `unw_get_proc_name()` to resolve each frame to a function name and byte offset:
+
+```c backtrace-with-names.c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void show_backtrace(void) {
+  unw_cursor_t cursor;
+  unw_context_t uc;
+  unw_word_t ip, offset;
+  char name[256];
+
+  unw_getcontext(&uc);
+  unw_init_local(&cursor, &uc);
+
+  int frame = 0;
+  while (unw_step(&cursor) > 0) {
+    unw_get_reg(&cursor, UNW_REG_IP, &ip);
+
+    if (unw_get_proc_name(&cursor, name, sizeof(name), &offset) == 0) {
+      printf("#%d  %s+0x%lx  [ip=%lx]\n", frame, name, (long)offset, (long)ip);
+    } else {
+      printf("#%d  ?? [ip=%lx]\n", frame, (long)ip);
+    }
+    frame++;
+  }
+}
+
+int main(void) {
+  show_backtrace();
+  return 0;
+}
+```
+
+```bash
+gcc -o backtrace backtrace-with-names.c -lunwind
+./backtrace
+```
+
+<Note>
+Procedure names are available only when the binary includes symbol tables or DWARF debug information. Strip binaries may show `??` for some frames.
+</Note>
+
+## Key concepts
 
 <AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
+  <Accordion title="unw_context_t and unw_getcontext">
+    `unw_context_t` holds a snapshot of the CPU register state (equivalent to `getcontext()`). Call `unw_getcontext(&uc)` to capture the current machine state before starting the unwind.
   </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
+  <Accordion title="unw_cursor_t and unw_init_local">
+    `unw_cursor_t` is the unwind cursor — it tracks the current frame position as you walk up the call chain. Initialize it with `unw_init_local(&cursor, &uc)`, which places the cursor at the frame that called `unw_getcontext`.
+  </Accordion>
+  <Accordion title="unw_step">
+    `unw_step(&cursor)` advances the cursor one frame toward the outermost caller. It returns a positive value while more frames remain, 0 at the end of the chain, and a negative error code on failure.
+  </Accordion>
+  <Accordion title="UNW_REG_IP and UNW_REG_SP">
+    These are architecture-independent register aliases for the instruction pointer (program counter) and stack pointer. They are readable on all supported platforms via `unw_get_reg`.
+  </Accordion>
+  <Accordion title="UNW_LOCAL_ONLY">
+    Defining `UNW_LOCAL_ONLY` before including `<libunwind.h>` selects an optimized implementation that only supports in-process unwinding. This can be significantly faster than the generic implementation but disables `unw_init_remote`.
   </Accordion>
 </AccordionGroup>
 
-### Step 2: Deploy your changes
+## Thread and signal safety
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+Local unwinding with `unw_step`, `unw_get_reg`, and related functions is both **thread-safe** and **signal-safe**. You can safely call `show_backtrace()` from a signal handler to capture the interrupted thread's call stack.
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
-
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 3: Go live
-
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+<Tip>
+For signal handler backtraces, use `unw_backtrace2` with the `UNW_INIT_SIGNAL_FRAME` flag and the `ucontext_t` from the third argument of your `sigaction` handler to capture frames before the signal frame.
+</Tip>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Local unwinding guide" icon="layer-group" href="/guides/local-unwinding">
+    Deep dive into cursor manipulation, register access, and resuming execution
+  </Card>
+  <Card title="Remote unwinding" icon="network-wired" href="/guides/remote-unwinding">
+    Unwind another process using custom accessor callbacks
+  </Card>
+  <Card title="ptrace unwinding" icon="magnifying-glass" href="/guides/ptrace-unwinding">
+    Walk the call stack of another process via ptrace
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Complete function reference for all libunwind APIs
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

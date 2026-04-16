@@ -1,0 +1,199 @@
+---
+title: "unw_create_addr_space — create an address space"
+description: "Create a libunwind address space object with a set of accessor callbacks and byte-order specification, used for remote process unwinding."
+---
+
+`unw_create_addr_space` allocates and initialises a new unwind address space, binding it to a set of accessor callbacks that tell libunwind how to read memory, registers, and unwind tables in the target process. Every remote-unwinding session begins by creating an address space; local unwinding uses the pre-built `unw_local_addr_space` instead.
+
+## Signature
+
+```c
+#include <libunwind.h>
+
+unw_addr_space_t unw_create_addr_space(unw_accessors_t *ap, int byte_order);
+```
+
+## Parameters
+
+<ParamField path="ap" type="unw_accessors_t *" required>
+  Pointer to a structure containing the callback routines libunwind uses to access the target. The structure is copied into the new address space, so the caller's copy need not remain valid after the call returns.
+</ParamField>
+
+<ParamField path="byte_order" type="int" required>
+  Byte order of the unwind target. Pass `0` to use the native byte order of the target platform. To request an explicit order, pass any constant defined by `<endian.h>`, such as `BIG_ENDIAN` or `LITTLE_ENDIAN`. Whether a given byte order is supported depends on the target architecture.
+</ParamField>
+
+## Accessor callbacks (`unw_accessors_t`)
+
+The `unw_accessors_t` structure contains function pointers that libunwind calls whenever it needs to inspect or modify the state of the target address space. Every callback receives the address space handle (`as`) as its first argument and an opaque application pointer (`arg`) as its last; `arg` is the value that was passed to `unw_init_remote`.
+
+<AccordionGroup>
+  <Accordion title="find_proc_info — look up unwind info for an IP">
+    ```c
+    int find_proc_info(unw_addr_space_t as, unw_word_t ip,
+                       unw_proc_info_t *pip, int need_unwind_info,
+                       void *arg);
+    ```
+    Called to locate the unwind information for the procedure that contains instruction address `ip`. On success the callback fills `*pip` and returns zero; on failure it returns the negated value of a `unw_error_t` code. It may return `-UNW_ESTOPUNWIND` to signal the end of the call chain.
+
+    When `need_unwind_info` is non-zero the callback must also fill `pip->format`, `pip->unwind_info_size`, and `pip->unwind_info`; the memory pointed to by `pip->unwind_info` must remain valid until libunwind calls `put_unwind_info`.
+  </Accordion>
+
+  <Accordion title="put_unwind_info — release resources from find_proc_info">
+    ```c
+    void put_unwind_info(unw_addr_space_t as, unw_proc_info_t *pip,
+                         void *arg);
+    ```
+    Called to release any resources (such as heap memory) that were allocated by a preceding `find_proc_info` call where `need_unwind_info` was non-zero. libunwind will not call this callback for `find_proc_info` invocations where `need_unwind_info` was zero.
+  </Accordion>
+
+  <Accordion title="get_dyn_info_list_addr — return the dynamic unwind info list head">
+    ```c
+    int get_dyn_info_list_addr(unw_addr_space_t as, unw_word_t *dilap,
+                                void *arg);
+    ```
+    Called to obtain the address of the head of the dynamic unwind info registration list (type `unw_dyn_info_list_t`). If no dynamic unwind info exists, the callback must store zero in `*dilap`. The returned address may be cached by libunwind; call `unw_flush_cache` to invalidate it.
+  </Accordion>
+
+  <Accordion title="access_mem — read or write an aligned word in target memory">
+    ```c
+    int access_mem(unw_addr_space_t as, unw_word_t addr, unw_word_t *valp,
+                   int write, void *arg);
+    ```
+    Called to read from or write to one aligned word at `addr` in the target address space. When `write` is zero the callback reads the word and stores it in `*valp`; when `write` is non-zero the callback writes the value at `*valp` to the target. In both cases `*valp` is in host byte order; the callback is responsible for byte-swapping when host and target orders differ.
+  </Accordion>
+
+  <Accordion title="access_reg — read or write an integer register">
+    ```c
+    int access_reg(unw_addr_space_t as, unw_regnum_t regnum,
+                   unw_word_t *valp, int write, void *arg);
+    ```
+    Called to read from or write to a scalar (non-floating-point) CPU register identified by `regnum`. The semantics of `write` and `*valp` are the same as for `access_mem`; the value is always in host byte order.
+  </Accordion>
+
+  <Accordion title="access_fpreg — read or write a floating-point register">
+    ```c
+    int access_fpreg(unw_addr_space_t as, unw_regnum_t regnum,
+                     unw_fpreg_t *fpvalp, int write, void *arg);
+    ```
+    Called to read from or write to a floating-point CPU register. Uses `unw_fpreg_t` instead of `unw_word_t`. As with the other accessors, the value is always in host byte order and the callback must perform any necessary byte-swapping.
+  </Accordion>
+
+  <Accordion title="resume — resume execution in the target">
+    ```c
+    int resume(unw_addr_space_t as, unw_cursor_t *cp, void *arg);
+    ```
+    Called only in response to `unw_resume`. By the time this callback is invoked, libunwind has already written the desired machine state through the `access_reg`, `access_fpreg`, and `access_mem` callbacks; the implementation only needs to perform the architecture-specific action that transfers control. When resuming in the local address space this callback does not return on success.
+
+    Applications that never call `unw_resume` do not need to provide this callback.
+  </Accordion>
+
+  <Accordion title="get_proc_name — get the name of a static procedure (optional)">
+    ```c
+    int get_proc_name(unw_addr_space_t as, unw_word_t addr,
+                      char *bufp, size_t buf_len, unw_word_t *offp,
+                      void *arg);
+    ```
+    Optional. Set to `NULL` if not needed. Called to obtain the NUL-terminated name of the static procedure containing `addr`. The name is written into `bufp` (length `buf_len`); if it is too long to fit, the name is truncated to `buf_len - 1` bytes and `-UNW_ENOMEM` is returned. On success `*offp` receives the byte offset from the procedure start to `addr`.
+
+    Dynamically generated procedures registered with `_U_dyn_register` are handled automatically by libunwind and do not require this callback.
+  </Accordion>
+
+  <Accordion title="get_elf_filename — get the ELF filename for an IP (optional)">
+    ```c
+    int get_elf_filename(unw_addr_space_t as, unw_word_t addr,
+                         char *bufp, size_t buf_len, unw_word_t *offp,
+                         void *arg);
+    ```
+    Optional. Set to `NULL` if not needed. Called to obtain the path of the ELF file that contains the instruction at `addr`. The path is written into `bufp` (length `buf_len`); truncation semantics are the same as for `get_proc_name`.
+  </Accordion>
+
+  <Accordion title="get_proc_ip_range — get a procedure's IP range (optional)">
+    ```c
+    int get_proc_ip_range(unw_addr_space_t as, unw_word_t addr,
+                          unw_word_t *start, unw_word_t *end, void *arg);
+    ```
+    Optional. Set to `NULL` if not needed. Called to return the half-open instruction-pointer range `[start, end)` of the procedure that contains `addr`.
+  </Accordion>
+
+  <Accordion title="ptrauth_insn_mask — ARM64 pointer authentication mask (optional)">
+    ```c
+    unw_word_t ptrauth_insn_mask(unw_addr_space_t as, void *arg);
+    ```
+    Optional. Set to `NULL` if not needed. ARM64 only. Returns a mask whose set bits indicate which bits of a return address carry a pointer authentication code. libunwind clears these bits before following the return address. The returned value must be in host byte order.
+
+    When this callback is `NULL`, libunwind treats all bits in the return address as significant (no masking).
+  </Accordion>
+</AccordionGroup>
+
+## Return value
+
+On success, `unw_create_addr_space` returns a non-`NULL` handle of type `unw_addr_space_t`. On failure (typically out-of-memory) it returns `NULL`.
+
+<Note>
+  `unw_create_addr_space` is thread-safe but must not be called from a signal handler.
+</Note>
+
+## Local address space
+
+For unwinding the calling process itself, libunwind provides a pre-built address space:
+
+```c
+extern unw_addr_space_t unw_local_addr_space;
+```
+
+Pass `unw_local_addr_space` to `unw_init_local` instead of creating your own. Do not destroy it with `unw_destroy_addr_space`.
+
+## Example
+
+```c
+#include <libunwind.h>
+#include <stdlib.h>
+
+/* Minimal remote accessor — reads memory via ptrace or similar. */
+static int my_find_proc_info(unw_addr_space_t as, unw_word_t ip,
+                              unw_proc_info_t *pip, int need_info,
+                              void *arg) { /* ... */ return 0; }
+static void my_put_unwind_info(unw_addr_space_t as, unw_proc_info_t *pip,
+                                void *arg) {}
+static int my_get_dyn_info_list_addr(unw_addr_space_t as, unw_word_t *dilap,
+                                      void *arg) { *dilap = 0; return 0; }
+static int my_access_mem(unw_addr_space_t as, unw_word_t addr,
+                          unw_word_t *valp, int write, void *arg)
+                          { /* ... */ return 0; }
+static int my_access_reg(unw_addr_space_t as, unw_regnum_t r,
+                          unw_word_t *valp, int write, void *arg)
+                          { /* ... */ return 0; }
+static int my_access_fpreg(unw_addr_space_t as, unw_regnum_t r,
+                             unw_fpreg_t *fpvalp, int write, void *arg)
+                             { /* ... */ return 0; }
+static int my_resume(unw_addr_space_t as, unw_cursor_t *cp, void *arg)
+                     { /* ... */ return 0; }
+static int my_get_proc_name(unw_addr_space_t as, unw_word_t addr,
+                              char *buf, size_t len, unw_word_t *offp,
+                              void *arg) { return -UNW_ENOINFO; }
+
+int main(void) {
+    unw_accessors_t acc = {
+        .find_proc_info       = my_find_proc_info,
+        .put_unwind_info      = my_put_unwind_info,
+        .get_dyn_info_list_addr = my_get_dyn_info_list_addr,
+        .access_mem           = my_access_mem,
+        .access_reg           = my_access_reg,
+        .access_fpreg         = my_access_fpreg,
+        .resume               = my_resume,
+        .get_proc_name        = my_get_proc_name,
+    };
+
+    unw_addr_space_t as = unw_create_addr_space(&acc, 0);
+    if (!as) {
+        fprintf(stderr, "unw_create_addr_space failed\n");
+        return 1;
+    }
+
+    /* ... use as for remote unwinding ... */
+
+    unw_destroy_addr_space(as);
+    return 0;
+}
+```

@@ -1,0 +1,125 @@
+---
+title: "unw_get_proc_info — retrieve procedure metadata"
+description: "Retrieve the unw_proc_info_t structure for the current frame's procedure, including IP range, LSDA, personality handler, and global pointer."
+---
+
+`unw_get_proc_info()` fills an `unw_proc_info_t` structure with metadata about the procedure that created the stack frame currently identified by the cursor. This includes the IP range covered by the procedure, the address of the language-specific data area (LSDA), the personality routine address for exception handling, and the global pointer. A companion function, `unw_get_proc_info_by_ip()`, retrieves the same information for an arbitrary instruction pointer without requiring a cursor.
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_get_proc_info(unw_cursor_t *cp, unw_proc_info_t *pip);
+
+int unw_get_proc_info_by_ip(unw_addr_space_t as, unw_word_t ip,
+                             unw_proc_info_t *pip, void *arg);
+```
+
+## Parameters
+
+<ParamField path="cp" type="unw_cursor_t *" required>
+  (`unw_get_proc_info` only.) Pointer to the cursor identifying the procedure to query.
+</ParamField>
+
+<ParamField path="as" type="unw_addr_space_t" required>
+  (`unw_get_proc_info_by_ip` only.) Address space in which `ip` should be resolved.
+</ParamField>
+
+<ParamField path="ip" type="unw_word_t" required>
+  (`unw_get_proc_info_by_ip` only.) Instruction pointer value to look up.
+</ParamField>
+
+<ParamField path="pip" type="unw_proc_info_t *" required>
+  Output. Pointer to the `unw_proc_info_t` structure to fill. All fields are populated on success.
+</ParamField>
+
+<ParamField path="arg" type="void *" required>
+  (`unw_get_proc_info_by_ip` only.) Opaque argument forwarded to accessor callbacks. See `unw_init_remote()`.
+</ParamField>
+
+## `unw_proc_info_t` fields
+
+<ResponseField name="start_ip" type="unw_word_t">
+  Address of the first instruction covered by this procedure. Set to `0` if the address cannot be determined.
+</ResponseField>
+
+<ResponseField name="end_ip" type="unw_word_t">
+  Address of the first instruction **beyond** the end of the procedure (exclusive upper bound of the IP range). Set to `0` if it cannot be determined.
+</ResponseField>
+
+<ResponseField name="lsda" type="unw_word_t">
+  Address of the language-specific data area (LSDA). Used by personality routines during exception handling (e.g., C++ exception tables). Set to `0` if the procedure has no LSDA.
+</ResponseField>
+
+<ResponseField name="handler" type="unw_word_t">
+  Address of the personality routine (exception handler). Set to `0` if the procedure has no personality routine.
+</ResponseField>
+
+<ResponseField name="gp" type="unw_word_t">
+  Global pointer value for the procedure. On platforms that do not use a global pointer, this field may contain an undefined value. On other platforms, it is set to the correct global pointer or `0` if it cannot be determined.
+</ResponseField>
+
+<ResponseField name="flags" type="unw_word_t">
+  Miscellaneous flags. `UNW_PI_FLAG_DEBUG_FRAME` (`32`) is set when the unwind information came from a `.debug_frame` DWARF section rather than `.eh_frame`. Bits 0–15 are reserved for general libunwind use; bits 16 and above are target-specific.
+</ResponseField>
+
+<ResponseField name="format" type="int">
+  Format identifier for the raw unwind information (architecture-specific). Meaningful primarily for `find_proc_info()` callback implementors. `unw_get_proc_info()` may return an undefined value here.
+</ResponseField>
+
+<ResponseField name="unwind_info_size" type="int">
+  Size in bytes of the raw unwind information. Meaningful for `find_proc_info()` callback implementors. `unw_get_proc_info()` may return an undefined value here.
+</ResponseField>
+
+<ResponseField name="unwind_info" type="void *">
+  Pointer to the raw architecture-specific unwind data. `NULL` if no unwind info is available. Meaningful for `find_proc_info()` callback implementors. `unw_get_proc_info()` may return an undefined value here.
+</ResponseField>
+
+<Note>
+  libunwind assumes each procedure occupies a single contiguous IP range described by `[start_ip, end_ip)`. If a function is split into multiple discontiguous regions by the compiler or linker, each region is treated as a separate procedure.
+</Note>
+
+## Return value
+
+Returns `0` on success, or the negative value of one of the error codes below on failure.
+
+## Errors
+
+| Code | Description |
+|---|---|
+| `UNW_EUNSPEC` | An unspecified error occurred. |
+| `UNW_ENOINFO` | libunwind could not find unwind information for the procedure. |
+| `UNW_EBADVERSION` | The unwind information has a version or format not understood by this build of libunwind. |
+
+`unw_get_proc_info()` may also propagate errors from the `access_mem()` accessor callback.
+
+## Signal safety
+
+`unw_get_proc_info()` is thread-safe. When the cursor operates in the local address space, it is also safe to call from a signal handler.
+
+## Example
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void print_proc_info(void) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_proc_info_t pi;
+
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    while (unw_step(&cursor) > 0) {
+        if (unw_get_proc_info(&cursor, &pi) < 0)
+            continue;
+
+        printf("ip range: [%lx, %lx)  handler: %lx  lsda: %lx\n",
+               (long)pi.start_ip, (long)pi.end_ip,
+               (long)pi.handler, (long)pi.lsda);
+    }
+}
+```

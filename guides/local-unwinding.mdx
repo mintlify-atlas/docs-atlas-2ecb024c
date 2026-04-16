@@ -1,0 +1,181 @@
+---
+title: "Local stack unwinding with libunwind"
+description: "Walk the current process's call stack using libunwind cursors, read registers, get procedure names, and resume execution at any frame."
+---
+
+Local unwinding lets you inspect the call stack of the currently running process from within that same process. You capture a snapshot of the machine state, initialize an unwind cursor, and then step frame by frame toward the oldest caller. Because the unwinder operates entirely within the same address space, libunwind can apply aggressive optimizations — and all core local-unwinding routines are both thread-safe and signal-safe.
+
+## How local unwinding works
+
+The unwinding sequence follows three steps: capture context, initialize cursor, then step.
+
+<Steps>
+  <Step title="Capture machine state">
+    Call `unw_getcontext()` to snapshot the current CPU register state into an `unw_context_t`. Think of this as equivalent to `getcontext(2)`.
+
+    ```c
+    unw_context_t uc;
+    unw_getcontext(&uc);
+    ```
+  </Step>
+  <Step title="Initialize the cursor">
+    Call `unw_init_local()` to create an unwind cursor positioned at the current frame.
+
+    ```c
+    unw_cursor_t cursor;
+    unw_init_local(&cursor, &uc);
+    ```
+  </Step>
+  <Step title="Step through frames">
+    Call `unw_step()` in a loop. A positive return value means more frames remain; zero means you have reached the bottom of the call chain; a negative value signals an error.
+
+    ```c
+    while (unw_step(&cursor) > 0) {
+        /* inspect frame */
+    }
+    ```
+  </Step>
+</Steps>
+
+## Complete example: show_backtrace()
+
+The following function prints the instruction pointer and stack pointer for every frame on the call stack, along with the procedure name when available.
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void show_backtrace(void) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_word_t ip, sp, offset;
+    char name[256];
+
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    while (unw_step(&cursor) > 0) {
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        unw_get_reg(&cursor, UNW_REG_SP, &sp);
+
+        if (unw_get_proc_name(&cursor, name, sizeof(name), &offset) == 0)
+            printf("  %s+0x%lx  (ip=%lx sp=%lx)\n",
+                   name, (long)offset, (long)ip, (long)sp);
+        else
+            printf("  <unknown>  (ip=%lx sp=%lx)\n", (long)ip, (long)sp);
+    }
+}
+```
+
+`unw_get_proc_name()` fills the supplied buffer with the procedure name, and writes the byte offset from the start of that procedure into `*offset`. It returns `0` on success or a negative error code if the name cannot be determined.
+
+## Reading and writing registers
+
+Given a cursor, you can read or write the preserved register state for that frame.
+
+| Function | Description |
+|---|---|
+| `unw_get_reg(cursor, regnum, &val)` | Read an integer (general-purpose) register |
+| `unw_set_reg(cursor, regnum, val)` | Write an integer register |
+| `unw_get_fpreg(cursor, regnum, &val)` | Read a floating-point register |
+| `unw_set_fpreg(cursor, regnum, val)` | Write a floating-point register |
+
+Two register numbers are defined on every platform:
+
+- `UNW_REG_IP` — the instruction pointer (program counter), read-write
+- `UNW_REG_SP` — the stack pointer, read-only
+
+Only *preserved* (callee-saved) registers are normally accessible. Signal handler trampolines are an exception: because they save caller-saved registers too, libunwind will expose those as well when the cursor is positioned on a signal frame (`unw_is_signal_frame()` returns non-zero).
+
+```c
+unw_word_t ip, sp;
+unw_get_reg(&cursor, UNW_REG_IP, &ip);
+unw_get_reg(&cursor, UNW_REG_SP, &sp);
+printf("ip = %lx, sp = %lx\n", (long)ip, (long)sp);
+```
+
+## Moving down the call chain with cursor copies
+
+The cursor can only move *up* (toward older frames) via `unw_step()`. To move back *down* — toward newer frames — copy the cursor before stepping.
+
+```c
+unw_cursor_t prev, curr;
+unw_context_t uc;
+
+unw_getcontext(&uc);
+unw_init_local(&curr, &uc);
+
+while (unw_step(&curr) > 0) {
+    prev = curr;   /* save "one step back" before advancing */
+    /* ... */
+}
+
+/* restore to the previous frame by copying back */
+curr = prev;
+```
+
+A program that needs random access across the entire call chain can store one cursor per frame and step between them freely.
+
+## Resuming execution with unw_resume()
+
+`unw_resume()` transfers execution to the frame identified by the cursor. It restores the preserved register state from that frame and resumes execution at the instruction pointer stored in the cursor.
+
+```c
+/* jump back to a saved frame — non-local goto */
+unw_resume(&cursor);
+/* not reached */
+```
+
+This is useful for:
+
+- Implementing non-local gotos (longjmp-style jumps across multiple frames)
+- Exception handling in runtimes that require unwinding before landing in a handler
+- Recovering from errors by resuming at a known-good frame
+
+<Warning>
+After calling `unw_resume()`, any stack frames between the current execution point and the target frame are permanently discarded. Ensure all necessary cleanup (e.g., C++ destructors, `pthread_cleanup_push` handlers) has been performed before resuming.
+</Warning>
+
+## UNW_LOCAL_ONLY optimization
+
+Defining `UNW_LOCAL_ONLY` before including `<libunwind.h>` selects a specialized local-only implementation that avoids the overhead of supporting remote unwinding.
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+```
+
+<Note>
+`UNW_LOCAL_ONLY` is a per-compilation-unit setting. Different source files in the same program can mix local-only and generic unwinding freely. The linker switch is always `-lunwind` regardless of which mode each file uses. Defining `UNW_LOCAL_ONLY` makes `unw_init_remote()` unavailable in that translation unit.
+</Note>
+
+## Thread safety and signal safety
+
+All libunwind routines are thread-safe: multiple threads may call them simultaneously, as long as each cursor is accessed by only one thread at a time.
+
+For *local* unwinding specifically, the core routines (`unw_getcontext`, `unw_init_local`, `unw_step`, `unw_get_reg`, `unw_get_proc_name`, etc.) are also **signal-safe** and may be called from within signal handlers.
+
+<Note>
+Remote unwinding routines are not signal-safe. If you mix local and remote unwinding in the same program, take care not to call remote-unwinding functions from signal handler context.
+</Note>
+
+## Error codes
+
+Routines return the *negated* value of the relevant error code on failure and a non-negative value on success.
+
+| Code | Value | Meaning |
+|---|---|---|
+| `UNW_ESUCCESS` | 0 | No error |
+| `UNW_EUNSPEC` | 1 | Unspecified (general) error |
+| `UNW_ENOMEM` | 2 | Out of memory |
+| `UNW_EBADREG` | 3 | Bad register number |
+| `UNW_EREADONLYREG` | 4 | Attempt to write a read-only register |
+| `UNW_ESTOPUNWIND` | 5 | Stop unwinding (used internally) |
+| `UNW_EINVALIDIP` | 6 | Invalid instruction pointer |
+| `UNW_EBADFRAME` | 7 | Bad frame |
+| `UNW_EINVAL` | 8 | Unsupported operation or bad value |
+| `UNW_EBADVERSION` | 9 | Unwind info has unsupported version |
+| `UNW_ENOINFO` | 10 | No unwind info found for this address |
+
+Use `unw_strerror(err)` to convert a (positive) error code to a human-readable string.

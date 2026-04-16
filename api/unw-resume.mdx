@@ -1,0 +1,91 @@
+---
+title: "unw_resume — resume execution at a stack frame"
+description: "Resume execution at the stack frame identified by the cursor, restoring register state. Used to implement non-local gotos and exception handling."
+---
+
+`unw_resume()` restores the preserved machine state captured in an unwind cursor and transfers control to the corresponding stack frame. For local unwinding, the function does not return on success — execution continues in the target frame. For remote unwinding, it installs the machine state through accessor callbacks and then returns normally.
+
+The primary use cases are implementing non-local gotos, C++ exception handling, and `longjmp`-like operations where you need to jump to an earlier frame after modifying one or more registers (typically `UNW_REG_IP` or exception-argument registers).
+
+<Warning>
+  Calling `unw_resume()` with a cursor that identifies the stack frame of a different thread produces undefined behavior and will typically crash the program.
+</Warning>
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_resume(unw_cursor_t *cp);
+```
+
+## Parameters
+
+<ParamField path="cp" type="unw_cursor_t *" required>
+  Pointer to the cursor identifying the target frame. Register values in the cursor (e.g., modified via `unw_set_reg()`) are used when restoring machine state.
+</ParamField>
+
+## Return value
+
+- **Local unwinding:** does not return on success. Returns the negative value of an error code on failure.
+- **Remote unwinding:** returns `0` on success, or the negative value of an error code on failure.
+
+## Errors
+
+| Code | Description |
+|---|---|
+| `UNW_EUNSPEC` | An unspecified error occurred. |
+| `UNW_EBADREG` | A register needed to restore machine state was not accessible. |
+| `UNW_EINVALIDIP` | The instruction pointer in the cursor is not valid. |
+| `UNW_EBADFRAME` | The stack frame identified by the cursor is not valid. |
+
+## Signal handling
+
+If any frame younger (more deeply nested) than the target frame was interrupted by a signal, `unw_resume()` restores all registers **and** the signal mask for those frames, not just the preserved registers.
+
+Exception-argument registers (e.g., `r15`–`r18` on IA-64) set via `unw_set_reg()` are installed even when only preserved registers are normally restored.
+
+## Signal safety
+
+`unw_resume()` is thread-safe. When the cursor operates in the local address space, it is also safe to call from a signal handler.
+
+<Note>
+  `unw_resume()` does not invoke personality routines (unwind handlers). If your use case requires personality routines — for example, running C++ destructors during stack unwinding — you must call them manually by iterating through frames with `unw_get_proc_info()` and processing each frame's `handler` and `lsda` fields according to the target ABI.
+</Note>
+
+## Example
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+/*
+ * Walk the call chain to find a frame with an exception handler,
+ * redirect execution to the handler address, and resume there.
+ */
+void dispatch_to_handler(unw_word_t handler_ip) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_proc_info_t pi;
+
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    while (unw_step(&cursor) > 0) {
+        if (unw_get_proc_info(&cursor, &pi) < 0)
+            continue;
+        if (pi.handler != 0) {
+            /* Redirect the instruction pointer to the handler */
+            unw_set_reg(&cursor, UNW_REG_IP, handler_ip);
+
+            /* Resume execution at this frame — does not return on success */
+            if (unw_resume(&cursor) < 0) {
+                fprintf(stderr, "unw_resume failed\n");
+            }
+            return;
+        }
+    }
+    fprintf(stderr, "no handler frame found\n");
+}
+```

@@ -1,0 +1,174 @@
+---
+title: "Register dynamic unwind info for JIT code"
+description: "Register and cancel unwind information for runtime-generated (JIT) code using libunwind's _U_dyn_register and _U_dyn_cancel interfaces."
+---
+
+When a compiler emits machine code ahead of time, it can include unwind tables in the binary that tell debuggers and runtime unwinders how to reconstruct each stack frame. Just-in-time (JIT) compilers do not have this luxury: the code is generated at runtime and no static unwind tables exist. Without extra steps, a debugger would lose track of the call chain when it hits a JIT-compiled frame, and C++ exception handling could fail entirely. libunwind provides `_U_dyn_register()` and `_U_dyn_cancel()` to fill this gap.
+
+## Concepts
+
+A **procedure** is a contiguous range of generated instructions, identified by a start address and an end address. Each procedure is logically divided into a sequence of **regions**, where each region describes how the frame state evolves instruction by instruction during a prologue, body, or epilogue. The **frame state** is the set of callee-saved registers and frame registers (instruction pointer, stack pointer) needed to restore the previous frame during unwinding.
+
+## The unw_dyn_info_t structure
+
+Before calling `_U_dyn_register()`, you fill in an `unw_dyn_info_t` structure:
+
+| Field | Type | Description |
+|---|---|---|
+| `next`, `prev` | `void *` | Private to libunwind — do not use |
+| `start_ip` | `unw_word_t` | First address covered by this entry |
+| `end_ip` | `unw_word_t` | First address *not* covered (exclusive upper bound) |
+| `gp` | `unw_word_t` | Global pointer value in effect for this procedure (architecture-specific; use `0` if not applicable) |
+| `format` | `int32_t` | Unwind info format — one of the values below |
+| `u` | `union` | Format-specific data — `u.pi`, `u.ti`, or `u.rti` |
+
+### Unwind info formats
+
+| Constant | Union member | When to use |
+|---|---|---|
+| `UNW_INFO_FORMAT_DYNAMIC` | `u.pi` (`unw_dyn_proc_info_t`) | Full JIT-generated unwind directives; preferred for most JIT compilers |
+| `UNW_INFO_FORMAT_TABLE` | `u.ti` (`unw_dyn_table_info_t`) | Static unwind table loaded into memory in a non-standard way (not via `dlopen`) |
+| `UNW_INFO_FORMAT_REMOTE_TABLE` | `u.rti` (`unw_dyn_remote_table_info_t`) | Like `TABLE` but the table data stays in the target address space, accessed via `access_mem` |
+
+## Registering and canceling
+
+```c
+/* Register unwind info for a JIT procedure */
+void _U_dyn_register(unw_dyn_info_t *di);
+
+/* Deregister unwind info when the code is freed */
+void _U_dyn_cancel(unw_dyn_info_t *di);
+```
+
+Both operations are guaranteed to complete in **O(1)** time, so they impose minimal overhead on the JIT compilation pipeline. The `unw_dyn_info_t` structure must remain valid (in memory, unmodified) for the entire period between `_U_dyn_register` and `_U_dyn_cancel`.
+
+<Warning>
+Neither `_U_dyn_register` nor `_U_dyn_cancel` is signal-safe. Do not call them from signal handlers.
+</Warning>
+
+## Region descriptors (unw_dyn_region_info_t)
+
+Used with `UNW_INFO_FORMAT_DYNAMIC`, a region descriptor is a variable-length structure linked into a NULL-terminated list:
+
+| Field | Type | Description |
+|---|---|---|
+| `next` | `unw_dyn_region_info_t *` | Next region, or `NULL` if last |
+| `insn_count` | `int32_t` | Length of the region in instructions. A negative value in the last region means "the last N instructions of the procedure". |
+| `op_count` | `uint32_t` | Allocated length of the `op` array |
+| `op[1]` | `unw_dyn_op_t[]` | Variable-length array of unwind directives |
+
+Use the helper macro to compute the allocation size:
+
+```c
+/* Returns the number of bytes needed for a region holding op_count directives */
+size_t size = _U_dyn_region_info_size(op_count);
+unw_dyn_region_info_t *region = malloc(size);
+```
+
+<Note>
+The `op` array does not have to be exactly as long as the number of directives you write. It only needs to hold at least as many entries as you use, because `UNW_DYN_STOP` marks the end of the active directives.
+</Note>
+
+A single region list can be shared across multiple procedures if they share a common prologue and epilogue.
+
+## Dynamic unwind directives (unw_dyn_op_t)
+
+Each directive in a region describes how the frame state changes at a specific instruction:
+
+| Field | Type | Description |
+|---|---|---|
+| `tag` | `int8_t` | Operation type (see table below) |
+| `qp` | `int8_t` | Qualifying predicate register (use `_U_QP_TRUE` for unconditional) |
+| `reg` | `int16_t` | Register number affected by the instruction |
+| `when` | `int32_t` | Region-relative instruction index when the effect takes place |
+| `val` | `unw_word_t` | Auxiliary value whose meaning depends on `tag` |
+
+### Operation tags
+
+| Tag | Meaning |
+|---|---|
+| `UNW_DYN_STOP` | End of directive list; guaranteed to equal `0` |
+| `UNW_DYN_SAVE_REG` | Save register `reg` into register `val` |
+| `UNW_DYN_SPILL_FP_REL` | Spill register `reg` to frame-pointer-relative offset `val` |
+| `UNW_DYN_SPILL_SP_REL` | Spill register `reg` to stack-pointer-relative offset `val` |
+| `UNW_DYN_ADD` | Add constant `val` to register `reg` (use two's complement to subtract) |
+| `UNW_DYN_POP_FRAMES` | Drop one or more stack frames |
+| `UNW_DYN_LABEL_STATE` | Name the current frame state with a label |
+| `UNW_DYN_COPY_STATE` | Set the entry state of this region to the named label |
+| `UNW_DYN_ALIAS` | Borrow unwind info from another procedure at address `val` |
+
+### Convenience macros
+
+libunwind provides macros to construct directives without initializing the struct by hand:
+
+```c
+_U_dyn_op_save_reg(op, qp, when, reg, dst);
+_U_dyn_op_spill_fp_rel(op, qp, when, reg, offset);
+_U_dyn_op_spill_sp_rel(op, qp, when, reg, offset);
+_U_dyn_op_add(op, qp, when, reg, value);
+_U_dyn_op_pop_frames(op, qp, when, num_frames);
+_U_dyn_op_label_state(op, label);
+_U_dyn_op_copy_state(op, label);
+_U_dyn_op_alias(op, qp, when, addr);
+_U_dyn_op_stop(op);
+```
+
+Each macro writes the constructed `unw_dyn_op_t` through the pointer `op`.
+
+## Code example: registering a simple JIT procedure
+
+The following example registers a JIT-compiled procedure that allocates 64 bytes on the stack and saves one callee-saved register.
+
+```c
+#include <libunwind.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Assume jit_code is a buffer filled with generated machine instructions */
+static void register_jit_proc(void *jit_code, size_t code_size,
+                               unw_dyn_info_t *di) {
+    /* Allocate a region descriptor for 3 directives */
+    int nops = 3;
+    size_t rsize = _U_dyn_region_info_size(nops);
+    unw_dyn_region_info_t *region = malloc(rsize);
+    memset(region, 0, rsize);
+
+    region->next       = NULL;
+    region->insn_count = -1;   /* covers the last instruction (epilogue) */
+    region->op_count   = nops;
+
+    /* Instruction 0: stack grows by 64 bytes */
+    _U_dyn_op_add(&region->op[0], _U_QP_TRUE, 0, UNW_REG_SP, -64);
+
+    /* Instruction 1: save callee-saved register r15 at sp+0 */
+    _U_dyn_op_spill_sp_rel(&region->op[1], _U_QP_TRUE, 1,
+                            UNW_X86_64_R15, 0);
+
+    /* Mark end of directives */
+    _U_dyn_op_stop(&region->op[2]);
+
+    /* Fill in the dyn_info structure */
+    memset(di, 0, sizeof(*di));
+    di->start_ip = (unw_word_t)(uintptr_t)jit_code;
+    di->end_ip   = (unw_word_t)(uintptr_t)jit_code + code_size;
+    di->gp       = 0;
+    di->format   = UNW_INFO_FORMAT_DYNAMIC;
+
+    di->u.pi.name_ptr = 0;          /* no procedure name */
+    di->u.pi.handler  = 0;          /* no personality routine */
+    di->u.pi.flags    = 0;
+    di->u.pi.regions  = region;
+
+    _U_dyn_register(di);
+}
+
+/* Call this when the JIT code buffer is freed */
+static void unregister_jit_proc(unw_dyn_info_t *di) {
+    _U_dyn_cancel(di);
+    free(di->u.pi.regions);
+}
+```
+
+<Tip>
+Directives do not need to be sorted by `when` value. Sorted order may result in slightly faster lookup, but is not required. If your JIT compiler produces them in order naturally, there is no extra overhead; if it does not, libunwind handles unsorted directives correctly.
+</Tip>

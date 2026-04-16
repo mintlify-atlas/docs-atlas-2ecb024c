@@ -1,0 +1,131 @@
+---
+title: "libunwind API reference overview"
+description: "Complete reference for the libunwind C API: types, error codes, function groups, and linking instructions for native and cross-platform builds."
+---
+
+The libunwind API provides a portable interface for walking call stacks, reading and writing saved registers, and resuming execution at arbitrary frames. It operates on opaque cursor and address-space objects, exposes a small set of universal register names, and separates local (in-process) unwinding from remote (cross-process or cross-platform) unwinding through distinct initialization paths.
+
+## Core types
+
+| Type | Description |
+|---|---|
+| `unw_cursor_t` | Opaque cursor tracking the current position in the call chain. Safe to copy shallowly. Starts at the youngest (most deeply nested) frame. |
+| `unw_context_t` | Typedef for the platform-dependent `unw_tdep_context_t`. Holds the preserved machine state captured by `unw_getcontext()`. |
+| `unw_addr_space_t` | Pointer to an opaque address-space object. `unw_local_addr_space` is the built-in object for the current process. |
+| `unw_word_t` | Unsigned integer type wide enough to hold any general-purpose register or address on the target platform. |
+| `unw_fpreg_t` | Typedef for the platform-dependent floating-point register type (`unw_tdep_fpreg_t`). Used by `unw_get_fpreg()` and `unw_set_fpreg()`. |
+| `unw_regnum_t` | Integer type used to identify a register. Specific numbering is architecture-dependent. |
+| `unw_proc_info_t` | Structure filled by `unw_get_proc_info()`. Contains the IP range, LSDA address, personality handler address, global pointer, and raw unwind data for a procedure. |
+| `unw_accessors_t` | Structure of callback function pointers used by remote unwinding to read memory, access registers, look up procedure info, and obtain procedure names for a target process. |
+
+## Error codes
+
+All libunwind routines return the **negated** value of one of these codes on failure, and a non-negative value on success.
+
+| Code | Value | Meaning |
+|---|---|---|
+| `UNW_ESUCCESS` | 0 | No error. |
+| `UNW_EUNSPEC` | 1 | Unspecified (general) error. |
+| `UNW_ENOMEM` | 2 | Out of memory. |
+| `UNW_EBADREG` | 3 | Bad register number, or register not accessible in the current frame. |
+| `UNW_EREADONLYREG` | 4 | Attempt to write a read-only register. |
+| `UNW_ESTOPUNWIND` | 5 | Stop unwinding (returned by `find_proc_info()` to halt traversal). |
+| `UNW_EINVALIDIP` | 6 | The instruction pointer is invalid or not properly aligned. |
+| `UNW_EBADFRAME` | 7 | The stack frame is invalid or corrupt. |
+| `UNW_EINVAL` | 8 | Unsupported operation or bad value (e.g., calling a local-only routine in a remote-only build). |
+| `UNW_EBADVERSION` | 9 | Unwind info has an unsupported version or format. |
+| `UNW_ENOINFO` | 10 | No unwind info found for the procedure. |
+
+## Universal registers
+
+Two register names are valid on every supported architecture. Additional register names are architecture-specific.
+
+| Name | Access | Description |
+|---|---|---|
+| `UNW_REG_IP` | read-write | Instruction pointer (program counter). Identifies the current execution point within a procedure. |
+| `UNW_REG_SP` | read-only | Stack pointer. Identifies the top of the current stack frame. |
+| `UNW_REG_EH` | read-write | Exception-handling register base. Used to pass arguments to exception handlers. |
+
+## Caching policy
+
+libunwind can cache unwind information to reduce overhead. The policy is set per address space with `unw_set_caching_policy()`.
+
+| Value | Description |
+|---|---|
+| `UNW_CACHE_NONE` | No caching. Eliminates stale-data risk; slowest. Default for address spaces created with `unw_create_addr_space`. |
+| `UNW_CACHE_GLOBAL` | A single shared cache for all threads. Reduces memory usage compared to per-thread caching. |
+| `UNW_CACHE_PER_THREAD` | Separate cache per thread. Avoids lock contention in multi-threaded programs. |
+
+Use `unw_flush_cache()` to invalidate cached data for a specific address range (for example, after `dlclose()`). Use `unw_set_cache_size()` to resize the cache and flush it in one step.
+
+## Linking
+
+For **native** (same-platform) unwinding, include the generic header and link against `-lunwind`:
+
+```c
+#include <libunwind.h>
+```
+
+```bash
+cc -o myapp myapp.c -lunwind
+```
+
+For **cross-platform** unwinding, include the platform-specific header and link against the matching library, where `PLAT` is the target architecture name (e.g., `ia64`, `x86`, `x86_64`, `aarch64`):
+
+```c
+#include <libunwind-PLAT.h>
+```
+
+```bash
+cc -o myapp myapp.c -lunwind-PLAT
+```
+
+A single binary can link against multiple platform libraries simultaneously. Each source file may include at most one libunwind header.
+
+## Additional utility functions
+
+The following public functions are part of the libunwind API but do not have dedicated reference pages. They are listed here for completeness.
+
+| Function | Description |
+|---|---|
+| `unw_is_signal_frame(unw_cursor_t *)` | Returns non-zero if the current frame is a signal trampoline frame. Signal frames expose caller-saved registers in addition to callee-saved registers. |
+| `unw_is_fpreg(unw_regnum_t)` | Returns non-zero if the given register number refers to a floating-point register. Implemented as a macro. |
+| `unw_is_plt_entry(unw_cursor_t *)` | Returns non-zero if the current frame is a PLT (procedure linkage table) entry. |
+| `unw_regname(unw_regnum_t)` | Returns a human-readable, NUL-terminated string name for the given register number (e.g., `"rip"` for `UNW_X86_64_RIP`). |
+| `unw_strerror(int)` | Converts a positive `unw_error_t` error code to a human-readable string. |
+| `unw_get_save_loc(unw_cursor_t *, int, unw_save_loc_t *)` | Returns the save location (memory address or register) where a particular register was saved in the current frame. |
+| `unw_reg_states_iterate(unw_cursor_t *, unw_reg_states_callback, void *)` | Iterates over the register states for the current frame, invoking the callback for each IP range. |
+| `unw_apply_reg_state(unw_cursor_t *, void *)` | Applies a register state obtained from `unw_reg_states_iterate` to the given cursor. |
+| `unw_set_iterate_phdr_function(unw_addr_space_t, unw_iterate_phdr_func_t)` | Overrides the function used to iterate over program headers (normally `dl_iterate_phdr`). Useful in environments where `dl_iterate_phdr` is unavailable. |
+
+## `UNW_LOCAL_ONLY`
+
+Defining `UNW_LOCAL_ONLY` before including `<libunwind.h>` selects a specialized local-only implementation that can run significantly faster than the generic build:
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+```
+
+When this macro is defined, `unw_init_remote()` is unavailable (unresolved at link time). The linker switch remains `-lunwind` regardless of whether `UNW_LOCAL_ONLY` is defined. Each compilation unit can make its own choice independently.
+
+<Tip>
+  Use `UNW_LOCAL_ONLY` in performance-sensitive code paths such as profilers and crash reporters that only need to unwind the current process.
+</Tip>
+
+## Function groups
+
+<CardGroup cols={2}>
+  <Card title="Cursor operations" icon="arrow-up" href="/api/unw-getcontext">
+    Capture machine state, initialize cursors, step through frames, and resume execution: `unw_getcontext`, `unw_init_local`, `unw_init_remote`, `unw_step`, `unw_resume`, `unw_backtrace`.
+  </Card>
+  <Card title="Register access" icon="cpu" href="/api/unw-get-reg">
+    Read and write preserved integer and floating-point registers within a frame: `unw_get_reg`, `unw_set_reg`, `unw_get_fpreg`, `unw_set_fpreg`.
+  </Card>
+  <Card title="Process info & naming" icon="info" href="/api/unw-get-proc-info">
+    Retrieve procedure metadata and symbol names: `unw_get_proc_info`, `unw_get_proc_info_by_ip`, `unw_get_proc_name`, `unw_get_proc_name_by_ip`, `unw_get_elf_filename`.
+  </Card>
+  <Card title="Address spaces & caching" icon="database" href="/api/unw-create-addr-space">
+    Create and destroy address-space objects, configure accessor callbacks, and control unwind-info caching: `unw_create_addr_space`, `unw_destroy_addr_space`, `unw_get_accessors`, `unw_set_caching_policy`, `unw_flush_cache`.
+  </Card>
+</CardGroup>

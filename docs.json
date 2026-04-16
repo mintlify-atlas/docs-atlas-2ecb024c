@@ -1,122 +1,94 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "libunwind",
+  "theme": "aspen",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#2D6A9F",
+    "light": "#5B9BD5",
+    "dark": "#1A3F5C"
   },
-  "favicon": "/favicon.svg",
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/libunwind/libunwind"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/libunwind/libunwind"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "introduction",
+              "installation",
+              "quickstart"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Guides",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "guides/local-unwinding",
+              "guides/remote-unwinding",
+              "guides/ptrace-unwinding",
+              "guides/coredump-analysis",
+              "guides/dynamic-unwind-info",
+              "guides/setjmp-longjmp"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Platform Support",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
-            ]
-          },
-          {
-            "group": "AI tools",
-            "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "platforms/overview",
+              "platforms/building"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "API Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Core API",
             "pages": [
-              "api-reference/introduction"
+              "api/overview",
+              "api/unw-getcontext",
+              "api/unw-init-local",
+              "api/unw-init-remote",
+              "api/unw-step",
+              "api/unw-resume",
+              "api/unw-get-reg",
+              "api/unw-set-reg",
+              "api/unw-get-proc-info",
+              "api/unw-get-proc-name",
+              "api/unw-backtrace"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Address Spaces & Caching",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "api/unw-create-addr-space",
+              "api/unw-destroy-addr-space",
+              "api/unw-get-accessors",
+              "api/unw-flush-cache",
+              "api/unw-set-caching-policy"
+            ]
+          },
+          {
+            "group": "Dynamic Unwind Info",
+            "pages": [
+              "api/dyn-register",
+              "api/dyn-cancel"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

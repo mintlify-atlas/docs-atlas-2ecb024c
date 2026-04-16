@@ -1,0 +1,104 @@
+---
+title: "_U_dyn_cancel — unregister JIT unwind info"
+description: "Cancel and remove previously registered dynamic unwind information for a runtime-generated procedure when the code is freed or overwritten."
+---
+
+`_U_dyn_cancel` removes a dynamic unwind descriptor from libunwind's global registration list. It must be called before the code buffer described by the corresponding `unw_dyn_info_t` is freed, reused, or overwritten. Failing to do so leaves a dangling entry in the list: libunwind will attempt to use it the next time the instruction pointer falls in that address range, producing corrupted unwind results or a crash.
+
+## Signature
+
+```c
+#include <libunwind.h>
+
+void _U_dyn_cancel(unw_dyn_info_t *di);
+```
+
+## Parameters
+
+<ParamField path="di" type="unw_dyn_info_t *" required>
+  Pointer to the same `unw_dyn_info_t` structure that was passed to `_U_dyn_register`. After `_U_dyn_cancel` returns, the application is free to free or reuse both `di` and the associated code memory.
+</ParamField>
+
+## Performance guarantee
+
+`_U_dyn_cancel` executes in O(1) time, provided there is no contention from concurrent calls to `_U_dyn_register` or `_U_dyn_cancel`.
+
+<Warning>
+  Always call `_U_dyn_cancel` before freeing or rewriting the JIT code buffer. If libunwind subsequently attempts to unwind through the freed address range it will dereference the stale descriptor, resulting in undefined behaviour (typically a segmentation fault or silent corruption of the unwound call chain).
+</Warning>
+
+<Note>
+  `_U_dyn_cancel` is thread-safe but must not be called from a signal handler.
+</Note>
+
+## Register / cancel lifecycle
+
+```c
+#include <libunwind.h>
+#include <stdlib.h>
+
+typedef struct {
+    unw_dyn_info_t        *di;
+    unw_dyn_region_info_t *region;
+    void                  *code;
+} jit_proc_t;
+
+/* Register unwind info for a newly emitted JIT procedure. */
+jit_proc_t *jit_proc_create(void *code, size_t code_size,
+                              const char *name) {
+    jit_proc_t *p = calloc(1, sizeof(*p));
+    if (!p) return NULL;
+
+    size_t rsz = _U_dyn_region_info_size(1);
+    p->region = calloc(1, rsz);
+    p->di     = calloc(1, sizeof(unw_dyn_info_t));
+    p->code   = code;
+
+    if (!p->region || !p->di) {
+        free(p->region); free(p->di); free(p);
+        return NULL;
+    }
+
+    p->region->insn_count = -1;  /* covers end of procedure */
+    p->region->op_count   = 1;
+    _U_dyn_op_stop(&p->region->op[0]);
+
+    p->di->start_ip       = (unw_word_t)code;
+    p->di->end_ip         = (unw_word_t)((uint8_t *)code + code_size);
+    p->di->gp             = 0;
+    p->di->format         = UNW_INFO_FORMAT_DYNAMIC;
+    p->di->u.pi.name_ptr  = (unw_word_t)name;
+    p->di->u.pi.handler   = 0;
+    p->di->u.pi.flags     = 0;
+    p->di->u.pi.regions   = p->region;
+
+    _U_dyn_register(p->di);
+    return p;
+}
+
+/* Cancel registration and free all associated resources. */
+void jit_proc_destroy(jit_proc_t *p) {
+    if (!p) return;
+
+    /* Must cancel before freeing the code buffer. */
+    _U_dyn_cancel(p->di);
+
+    free(p->code);    /* now safe to free the JIT code */
+    free(p->di);
+    free(p->region);
+    free(p);
+}
+
+int main(void) {
+    /* Emit code into an executable mapping ... */
+    void *code = /* mmap / mprotect */ NULL;
+    size_t code_size = 64;
+
+    jit_proc_t *proc = jit_proc_create(code, code_size, "my_jit_fn");
+
+    /* libunwind can now unwind through my_jit_fn. */
+
+    jit_proc_destroy(proc);  /* deregisters before freeing code */
+    return 0;
+}
+```

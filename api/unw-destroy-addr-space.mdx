@@ -1,0 +1,58 @@
+---
+title: "unw_destroy_addr_space — free an address space"
+description: "Release all memory and resources associated with a libunwind address space object that was previously created by unw_create_addr_space."
+---
+
+`unw_destroy_addr_space` frees the address space object identified by `as` and releases all resources associated with it, including any internal caches. Call it once all cursors that were initialised against the address space have been discarded and no further unwinding operations on that address space are needed.
+
+## Signature
+
+```c
+#include <libunwind.h>
+
+void unw_destroy_addr_space(unw_addr_space_t as);
+```
+
+## Parameters
+
+<ParamField path="as" type="unw_addr_space_t" required>
+  Handle to the address space to destroy. Must have been returned by a prior call to `unw_create_addr_space`. Passing `unw_local_addr_space` is undefined behaviour (see warning below).
+</ParamField>
+
+## When to call
+
+Destroy an address space only after all `unw_cursor_t` objects that reference it have gone out of scope or been abandoned. Using a cursor after its address space has been destroyed produces undefined behaviour.
+
+<Warning>
+  Never call `unw_destroy_addr_space(unw_local_addr_space)`. The local address space is a global object managed by libunwind; destroying it will corrupt internal state and typically crash the process.
+</Warning>
+
+## Typical cleanup pattern
+
+```c
+#include <libunwind.h>
+
+void do_remote_unwind(pid_t pid) {
+    unw_accessors_t acc = { /* ... */ };
+    unw_addr_space_t as = unw_create_addr_space(&acc, 0);
+    if (!as)
+        return;
+
+    unw_cursor_t cursor;
+    unw_init_remote(&cursor, as, (void *)(uintptr_t)pid);
+
+    /* Step through frames. */
+    do {
+        unw_word_t ip;
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        /* process ip ... */
+    } while (unw_step(&cursor) > 0);
+
+    /* All cursors are done — safe to destroy the address space. */
+    unw_destroy_addr_space(as);
+}
+```
+
+<Note>
+  `unw_destroy_addr_space` is not documented as signal-safe. Do not call it from a signal handler.
+</Note>

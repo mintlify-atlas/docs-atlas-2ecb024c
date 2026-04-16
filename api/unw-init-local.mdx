@@ -1,0 +1,85 @@
+---
+title: "unw_init_local — initialize cursor for local unwinding"
+description: "Initialize an unwind cursor for the current process using a machine-state context. Use unw_init_local2 when starting from a signal frame."
+---
+
+`unw_init_local()` initializes an unwind cursor from a machine-state context captured in the same process. The cursor starts at the stack frame corresponding to the machine state in `ctxt` — typically the frame where `unw_getcontext()` was called — and can then be advanced toward older frames using `unw_step()`. Because the instruction pointer saved by `unw_getcontext()` may point to the instruction after the last instruction of a function, libunwind automatically backs up the IP before walking the call chain.
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_init_local(unw_cursor_t *c, unw_context_t *ctxt);
+int unw_init_local2(unw_cursor_t *c, unw_context_t *ctxt, int flag);
+```
+
+## Parameters
+
+<ParamField path="c" type="unw_cursor_t *" required>
+  Output. Pointer to the cursor to initialize. On success, the cursor is ready for use with `unw_step()`, `unw_get_reg()`, and other cursor operations.
+</ParamField>
+
+<ParamField path="ctxt" type="unw_context_t *" required>
+  Input. Pointer to a machine-state context previously filled by `unw_getcontext()`. The context must remain valid for the entire lifetime of the cursor.
+</ParamField>
+
+<ParamField path="flag" type="int">
+  (`unw_init_local2` only.) Pass `UNW_INIT_SIGNAL_FRAME` when the context was captured inside a `sigaction` handler (i.e., from the `ucontext_t *` third argument). This flag tells libunwind to treat the initial frame as a signal frame, which is required for correct unwinding on some platforms.
+</ParamField>
+
+## Return value
+
+Returns `0` on success, or the negative value of one of the error codes below on failure.
+
+## Errors
+
+| Code | Description |
+|---|---|
+| `UNW_EINVAL` | Called in a build of libunwind that supports remote unwinding only (typically a cross-platform build). Use `unw_init_remote()` instead. |
+| `UNW_EUNSPEC` | An unspecified error occurred. |
+| `UNW_EBADREG` | A register needed during initialization was not accessible. |
+
+## Signal safety
+
+Both `unw_init_local()` and `unw_init_local2()` are thread-safe and signal-safe.
+
+## Signal frames
+
+When a `sigaction` handler receives a `ucontext_t *` as its third argument, that context describes a signal frame. Casting it to `unw_context_t *` and passing it to `unw_init_local2()` with `UNW_INIT_SIGNAL_FRAME` enables correct unwinding through the signal trampoline on platforms that require special handling.
+
+```c
+void handler(int sig, siginfo_t *info, void *ucontext) {
+    unw_cursor_t cursor;
+    unw_init_local2(&cursor, (unw_context_t *)ucontext,
+                    UNW_INIT_SIGNAL_FRAME);
+    /* walk frames above the signal delivery point */
+}
+```
+
+<Note>
+  `unw_init_local()` is available even when `UNW_LOCAL_ONLY` is defined. `unw_init_remote()` is not. For local unwinding, prefer `unw_init_local()` over `unw_init_remote()` — it is simpler and may perform better.
+</Note>
+
+## Example
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void show_backtrace(void) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_word_t ip, sp;
+
+    unw_getcontext(&uc);
+    unw_init_local(&cursor, &uc);
+
+    while (unw_step(&cursor) > 0) {
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        unw_get_reg(&cursor, UNW_REG_SP, &sp);
+        printf("ip = %lx  sp = %lx\n", (long)ip, (long)sp);
+    }
+}
+```

@@ -1,0 +1,66 @@
+---
+title: "unw_getcontext — capture machine state"
+description: "unw_getcontext fills an unw_context_t with the current CPU register state, equivalent to getcontext(). Required before initializing an unwind cursor."
+---
+
+`unw_getcontext()` initializes an `unw_context_t` structure with the machine state at the call site. The saved state includes at minimum all preserved (callee-saved) registers and frame-related registers such as the stack pointer. The resulting context is passed directly to `unw_init_local()` to create an unwind cursor starting at the current frame.
+
+<Note>
+  `unw_getcontext()` is implemented as a macro that expands to `unw_tdep_getcontext()`. Do not take its address or call it through a function pointer.
+</Note>
+
+## Synopsis
+
+```c
+#include <libunwind.h>
+
+int unw_getcontext(unw_context_t *ucp);
+```
+
+## Parameters
+
+<ParamField path="ucp" type="unw_context_t *" required>
+  Pointer to the `unw_context_t` structure to fill with the current machine state. The caller must keep this structure valid for the entire lifetime of any cursor initialized from it.
+</ParamField>
+
+## Return value
+
+Returns `0` on success, or `-1` on failure.
+
+<Note>
+  Unlike most libunwind routines, `unw_getcontext()` returns `-1` (not a negated `unw_error_t` code) on failure. In practice, failures are rare because the operation is implemented as inline assembly on most platforms.
+</Note>
+
+## Signal safety
+
+`unw_getcontext()` is thread-safe and signal-safe. It may be called from a signal handler.
+
+## Platform notes
+
+On IA-64, `unw_context_t` is layout-compatible with `ucontext_t`, so a structure initialized by `getcontext()` can be used in place of one from `unw_getcontext()`. The reverse is **not** true: `unw_getcontext()` is optimized for performance and does not save the signal mask, so structures it produces must not be passed to interfaces that expect a full `ucontext_t`.
+
+## Example
+
+```c
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+#include <stdio.h>
+
+void print_frames(void) {
+    unw_cursor_t cursor;
+    unw_context_t uc;
+    unw_word_t ip, sp;
+
+    /* Capture register state at this call site */
+    unw_getcontext(&uc);
+
+    /* Initialize cursor from the captured state */
+    unw_init_local(&cursor, &uc);
+
+    while (unw_step(&cursor) > 0) {
+        unw_get_reg(&cursor, UNW_REG_IP, &ip);
+        unw_get_reg(&cursor, UNW_REG_SP, &sp);
+        printf("ip = %lx  sp = %lx\n", (long)ip, (long)sp);
+    }
+}
+```
